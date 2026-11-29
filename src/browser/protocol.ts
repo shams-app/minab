@@ -19,6 +19,7 @@
 import { parseTypeWord, type HostFunctionDeclaration, type HostInputType } from '../language/host-declarations.js';
 import type { CompletionResult, EditorHints, HoverResult, PinnedUser, SignatureHelpResult } from '../editor/types.js';
 import type { MinabRuleContext, MinabSchema } from '../language/schema.js';
+import type { StoredFunctionDeclaration } from '../language/stored-functions.js';
 import { Big, decimalText } from '../language/values.js';
 import { runError } from '../runtime/errors.js';
 import type { Limits } from '../runtime/limits.js';
@@ -35,6 +36,8 @@ export type PortName = 'data' | 'functions' | 'clock' | 'events';
 export interface WorkerRuntimeOptions {
     schema: MinabSchema;
     functions?: HostFunctionDeclaration[];
+    /** Stored functions (flows WFC.1): plain data, checked by the worker's runtime. */
+    storedFunctions?: StoredFunctionDeclaration[];
     inputs?: Record<string, HostInputType>;
     ruleContext?: MinabRuleContext;
     limits?: Partial<Limits>;

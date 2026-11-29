@@ -308,9 +308,10 @@ export class MinabValidator {
         if (!isNameRef(node.callee) || !AstUtils.getContainerOfType(node, isQuery)) return;
         const name = node.callee.name;
         if (this.services.schema.getHostFunction(name)) return;
-        const decl = findUserFunction(node, name);
+        const stored = (fn: string) => this.services.schema.getStoredFunction(fn);
+        const decl = findUserFunction(node, name, stored);
         if (!decl) return;
-        const reason = inlineBlocker(decl, host => !!this.services.schema.getHostFunction(host));
+        const reason = inlineBlocker(decl, host => !!this.services.schema.getHostFunction(host), stored);
         if (reason) report(accept, coded('query.functionNotInlinable', { name, reason }), { node });
     }
 
@@ -656,6 +657,11 @@ export class MinabValidator {
         if (this.services.schema.isHostName(node.name)) {
             report(accept, coded('scope.nameIsHostName', { name: node.name }), { node, property: 'name' });
         }
+        // Flows WFC.1: a program's `fn` may not take the name of a stored function.
+        const stored = this.services.schema.getStoredFunction(node.name);
+        if (stored && stored !== node && !this.services.schema.storedLibrary().isStored(node)) {
+            report(accept, coded('function.nameTaken', { name: node.name, by: 'stored function' }), { node, property: 'name' });
+        }
     }
 
     /** D11: a `let` may not have the name of a declared `fn`, a host input or a host function. */
@@ -678,7 +684,7 @@ export class MinabValidator {
 
     private isFunctionName(node: AstNode, name: string): boolean {
         const model = AstUtils.getContainerOfType(node, isModel);
-        return model?.declarations.some(d => isFunctionDecl(d) && d.name === name) ?? false;
+        return (model?.declarations.some(d => isFunctionDecl(d) && d.name === name) ?? false) || !!this.services.schema.getStoredFunction(name);
     }
 
     /**

@@ -527,6 +527,9 @@ export class MinabInterpreter {
 
     private collectFunctions(model: Model): Map<string, FunctionDecl> {
         const functions = new Map<string, FunctionDecl>();
+        // Flows WFC.1: the stored functions first; a program's `fn` cannot take one of their names.
+        const library = this.schema.storedLibrary();
+        for (const name of library.names()) functions.set(name, library.get(name)!);
         for (const declaration of model.declarations) {
             if (isFunctionDecl(declaration)) functions.set(declaration.name, declaration);
         }
@@ -943,9 +946,27 @@ export class MinabInterpreter {
             await this.runStatements(declaration.body, inner);
             if (!declaration.tail) fail(`${name} has no tail expression to return`);
             return this.coerce(declaration.returnType, await this.mainStatement(declaration.tail, inner));
+        } catch (e) {
+            this.placeInStoredFunction(e, declaration);
+            throw e;
         } finally {
             leave();
         }
+    }
+
+    /**
+     * Flows WFC.1: an error inside a stored function names the function (`params.function`), and its range is inside
+     * the function's own source. The innermost stored function wins.
+     */
+    private placeInStoredFunction(e: unknown, declaration: FunctionDecl): void {
+        const library = this.schema.storedLibrary();
+        if (!library.isStored(declaration)) return;
+        if (!(e instanceof EvalError || e instanceof NumberError || (e instanceof RunStopped && e.code !== 'cancelled'))) return;
+        const params = e.params as Record<string, string | number> | undefined;
+        if (params && 'function' in params) return;
+        const placed = { ...(params ?? {}), function: declaration.name };
+        Object.defineProperty(e, 'params', { value: placed, writable: true, configurable: true });
+        if (e.range) e.range = library.toSourceRange(declaration.name, e.range);
     }
 
     // ---- statements (X3) ------------------------------------------------

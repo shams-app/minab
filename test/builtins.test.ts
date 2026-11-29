@@ -83,7 +83,8 @@ describe('argument count', () => {
         ['ROUND()', 'call.wrongArgumentCount'],
         ['ROUND(.price, 1, 2)', 'call.wrongArgumentCount'],
         ['LOWER()', 'call.wrongArgumentCount'],
-        ['LOWER(.name, .name)', 'call.wrongArgumentCount'],
+        // Flows WFC.1: LOWER takes an optional language, so too many is three now.
+        ['LOWER(.name, "tr", .name)', 'call.wrongArgumentCount'],
         ['SUBSTRING(.name)', 'call.wrongArgumentCount'],
         ['SUBSTRING(.name, 1, 2, 3)', 'call.wrongArgumentCount'],
         ['COALESCE(.name)', 'call.wrongArgumentCount'],

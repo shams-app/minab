@@ -81,6 +81,8 @@ class Analyzer {
     readonly inputs = new Set<string>();
     readonly hostFunctions = new Set<string>();
     readonly userFunctions = new Set<string>();
+    /** Flows WFC.1: the stored functions called, directly or through other stored functions, with their versions. */
+    readonly storedFunctions = new Map<string, string | number>();
     readonly builtins = new Set<string>();
     /** Group expression (P1): the columns of the group table that are read, and the aggregate calls. */
     readonly groupColumns = new Set<string>();
@@ -342,6 +344,20 @@ class Analyzer {
             this.active.delete(name);
             return;
         }
+        const stored = this.schema.getStoredFunction(name);
+        if (stored) {
+            this.storedFunctions.set(name, this.schema.storedLibrary().version(name) ?? '');
+            // A stored function is pure (its library check says so) and has no cycle: its body only adds what it calls.
+            if (this.active.has(name)) return;
+            this.active.add(name);
+            const names = new Map<string, string | undefined>();
+            for (const param of stored.params) names.set(param.name, undefined);
+            const inner: Scope = { table: undefined, record: false, outer: undefined, names, barrier: true };
+            for (const statement of stored.body) this.visit(statement, inner);
+            if (stored.tail) this.visit(stored.tail, inner);
+            this.active.delete(name);
+            return;
+        }
         this.hostFunctions.add(name);
         const declared = this.schema.getHostFunction(name);
         if (
@@ -387,6 +403,7 @@ export function conservativeAnalysis(): ProgramAnalysis {
         inputs: [],
         hostFunctions: [],
         userFunctions: [],
+        storedFunctions: [],
         builtins: [],
         usesDirectory: true,
         needsData: true,
@@ -412,6 +429,9 @@ export function analyzeProgram(model: Model, schema: SchemaProvider, recordTable
             inputs: sorted(analyzer.inputs),
             hostFunctions: sorted(analyzer.hostFunctions),
             userFunctions: sorted(analyzer.userFunctions),
+            storedFunctions: [...analyzer.storedFunctions]
+                .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+                .map(([name, version]) => ({ name, version })),
             builtins: sorted(analyzer.builtins),
             usesDirectory: analyzer.usesDirectory,
             needsData: analyzer.needsData,

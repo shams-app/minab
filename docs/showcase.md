@@ -698,6 +698,22 @@ Two things worth calling out about *why* it's written this way, not just what it
 let currentUser: TEXT = "x";      // error: "currentUser" is a host input
 ```
 
+### Stored functions
+
+*Spec §8.8.* The host may also give **stored functions**: Minab source that a person saved once, for example `vatOf(amount: DECIMAL, rate: INTEGER): DECIMAL` with the body `ROUND(amount * rate / 100, 0)`. A program calls one like its own `fn`:
+
+```
+.total > vatOf(.total, 9)
+```
+
+```
+FROM Order
+WHERE vatOf(.total, 9) > 1000
+SELECT .id
+```
+
+The first one runs in the browser (it reads only the record). In the second one the body is copied into the SQL. A stored function is pure: its body may not read a table, the record, the clock or a host input.
+
 ---
 
 ## 16. Names in any language, and quoted names
@@ -734,6 +750,7 @@ STARTS_WITH(.tracking_code, "BR-") OR ENDS_WITH(.tracking_code, "-X")
 CONTAINS(.status, "%")               // a plain character: no wildcard
 SUBSTRING(.tracking_code, 1, 3)
 REPLACE(LOWER(.status), " ", "")
+UPPER(.status, "tr")                 // Turkish: "istanbul" gives "İSTANBUL"
 ```
 
 ```

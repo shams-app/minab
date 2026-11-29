@@ -7,10 +7,12 @@ database driver. A test checks the imports.
 ## Files
 
 - `index.ts`: the public exports (the package entry `.`).
-- `minab.ts`: `createMinab({ schema, functions?, inputs?, ruleContext?, limits?, mode?, serviceCacheSize? })`.
-  It returns `{ prepare, cacheStats, dispose }`. `functions` and `inputs` are the host's
+- `minab.ts`: `createMinab({ schema, functions?, storedFunctions?, inputs?, ruleContext?, limits?, mode?, serviceCacheSize? })`.
+  It returns `{ prepare, libraryDiagnostics, cacheStats, dispose }`. `functions` and `inputs` are the host's
   declared functions and inputs (D27). They are checked here: a bad name or type word,
   or a name that is a keyword of the grammar (`from`, `loop`), throws a `HostDeclarationError`.
+  `storedFunctions` (flows WFC.1, spec §8.8) are checked once, on the first `prepare` or `libraryDiagnostics`
+  call, by `src/language/stored-functions.ts`; each service set gets the clean library (`SchemaProvider.attachStoredLibrary`).
 - `ports.ts`: the ports a host implements and gives to each `run`: `DataPort`, `WritePort`
   (one transaction for the writes of a run, X5), `DirectoryPort` (users and groups, MN.2), `HostFunctions`, `ClockPort`, `EventSink`, and the event types.
 - `limits.ts`: the `Limits` and their defaults (D36), `resolveLimits`, `tightenLimits`, and `RunBudget`,
@@ -18,7 +20,7 @@ database driver. A test checks the imports.
 - `log-format.ts`: `formatLogValue` and `formatLogMessage`: the one-line text of a `LOG` entry (D37). Newlines are escaped.
 - `errors.ts`: builds run errors from the registry, and maps a data port failure to a code.
 - `prepare.ts`: `prepare` and the `PreparedProgram` it returns: `diagnostics`, `ok`,
-  `kind`, `resultType`, `analysis`, `dependsOn()`, `compile()`, `compileGroupExpression()` (P2), `compilePolicy()` (MN.3, see `src/policy/`), `run()`. Also the `expect` check.
+  `kind`, `resultType`, `analysis`, `dependsOn()`, `compile()`, `compileGroupExpression()` (P2), `compilePolicy()` (MN.3, see `src/policy/`), `compileRowSql()` (flows WFC.1: a condition on one row as one SQL boolean), `run()`. Also the `expect` check.
 - `migrate.ts`: `LANGUAGE_VERSION`, the list of `MIGRATIONS` (empty today) and `migrate(source, from, to)`. `prepare`
   takes `languageVersion` (Q5). See `docs/compatibility.md`.
 - `analyze.ts`: program analysis (R5). `analyzeProgram` builds `PreparedProgram.analysis`

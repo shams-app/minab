@@ -390,6 +390,7 @@ Built-ins are table-driven (`src/language/minab-builtins.ts`): each has a name, 
 | Function | Signature | Notes |
 |---|---|---|
 | `LOWER(s)`, `UPPER(s)` | `(TEXT) -> TEXT` | `CITEXT` stays `CITEXT`. Unicode case mapping, not locale-specific. |
+| `LOWER(s, language)`, `UPPER(s, language)` | `(TEXT, TEXT) -> TEXT` | The case of one language. The only language is `"tr"` (Turkish): `i` ↔ `İ` and `ı` ↔ `I`, so `UPPER("istanbul", "tr")` is `İSTANBUL` and `LOWER("ISPARTA", "tr")` is `ısparta`. Another language is a run error. In SQL the language must be the text literal `"tr"`: the four Turkish letters are mapped first (`translate`), so the database needs no Turkish collation. A language that is not a literal has no SQL form, so inside a query it is `compile.notSql`; elsewhere the interpreter runs it. |
 | `TRIM(s)` | `(TEXT) -> TEXT` | Removes spaces, tabs and line breaks at both ends. |
 | `LENGTH(s)` | `(TEXT) -> INTEGER` | Counts Unicode code points, like Postgres `char_length`: `LENGTH("😀")` is `1`, `LENGTH("سلام")` is `4`. |
 | `SUBSTRING(s, start, length?)` | `(TEXT, INTEGER, INTEGER?) -> TEXT` | 1-based, counted in code points, like SQL. Without `length`, it reads to the end. A negative `length` is an error. |
@@ -979,7 +980,7 @@ fn swap(a: INTEGER, b: INTEGER): (INTEGER, INTEGER) {
 
 ### 8.4 Calling a function
 
-A call to a user-defined function is written `name(arg, ...)`, like a built-in call. The name must be a `fn` declared in the program (§5.3); any other name that is not a built-in is the error `unknown function "name"`:
+A call to a user-defined function is written `name(arg, ...)`, like a built-in call. The name must be a `fn` declared in the program (§5.3), a host function (§8.7) or a stored function (§8.8); any other name that is not a built-in is the error `unknown function "name"`:
 
 ```
 FROM Customer
@@ -1054,6 +1055,52 @@ let currentUser: TEXT = "x";      // error: "currentUser" is a host input
 - **Host functions with these types.** A host function may take and return `USER`, `USER?`, `USER[]`, `USERGROUP`, `GROUP`, `GROUP?` and `GROUP[]`, for example `findUser(key: TEXT): USER`, `single(set: USERGROUP): USER` or `groupsOf(u: USER): GROUP[]`. Minab's core adds none of them as built-ins. `USERGROUP` is never `null`, so `USERGROUP?` is refused when the host declares the function.
 
 A host input stays a scalar, an array or a record of scalars: it cannot be a `USER`. Use a special user instead.
+
+### 8.8 Stored functions
+
+A **stored function** is a function the host keeps outside the program, for example a function that a person saved once in an application (flows plan WFC.1). The host gives the list when it creates the runtime (`createMinab({ storedFunctions })`, and the same option on the browser runtime `createWorkerMinab`). Each one has a name, typed parameters, a return type, a version and its **source**: the body, written exactly like the body of a `fn` between `{` and `}` (§8.2): `let` lines and other statements, then the result expression. There is no `return`.
+
+```ts
+createMinab({
+    schema,
+    storedFunctions: [
+        {
+            name: 'vatOf',
+            params: [{ name: 'amount', type: 'DECIMAL' }, { name: 'rate', type: 'INTEGER' }],
+            returns: 'DECIMAL',
+            source: 'ROUND(amount * rate / 100, 0)',
+            version: 3
+        }
+    ]
+});
+```
+
+A program calls a stored function by its name, with no new syntax. It behaves exactly like a `fn` declared at the top of the program: the same typing (arity, argument types, no implicit conversion, `INTEGER` and `DECIMAL` mix), the same evaluation, and the same rule for SQL inside a query (§8.4):
+
+```
+.total == .net + vatOf(.net, 9)
+```
+
+```
+FROM Invoice
+WHERE vatOf(.net, 9) > 1000000
+SELECT .id
+```
+
+The first one is a form rule. It reads only the record and calls a pure function, so its tier is `local` and it runs in the browser. In the second one the body is copied into the SQL: the `WHERE` holds `round(…)` of `"Invoice"."net"` times the rate, with the literals as parameters. It is one statement, with no call for each row.
+
+**Rules of a stored function.** The runtime checks the list once (on the first `prepare` or `libraryDiagnostics` call) and keeps only the functions with no error. A call to a function that was left out is `call.unknownFunction`. `minab.libraryDiagnostics()` gives every problem with the function's name and a range inside its source (line 0 is the first line of the source).
+
+- **Names.** A name follows the rule of a `fn` (§5.3): it needs a lowercase letter and may not be a table. A name used twice in the list, the name of a host function or a host input, or a program `fn` with the name of a stored function is `function.nameTaken` (`params.by` says what has the name). A `let` or a parameter may not reuse it (`scope.nameIsFunction`).
+- **Types.** Parameter and return types are scalar type words (`TEXT`, `DECIMAL?`, `INTEGER[]`, …). The body's result must have the return type (`type.functionReturnMismatch`). A wrong type word or parameter name is the host developer's mistake: `createMinab` throws a `HostDeclarationError`.
+- **Pure.** The body reads no table (`#T`, `FROM`, a subquery), no record (`.`, `^`, `$`, `KEY`), no host input, no special user or group (`@name`, `@@name`), no clock (`NOW()`, `TODAY()`), calls no host function and writes nothing. Each one is `function.notPure`, and `params.what` says which: `table`, `record`, `hostInput`, `specialUser`, `clock`, `hostFunction` or `write`. A `.` inside a `[...]` filter of the body is that filter's element, so it is fine. Assigning a local `let` is fine.
+- **No cycle.** A stored function may call other stored functions, but never in a cycle: `function.recursive`, with the chain in `params.chain` (`a → b → c → a`). A function that calls into a cycle is left out with the cycle. Each call counts toward the call depth limit.
+- **Inside a query** a stored function is copied into the SQL only when its body is one expression with no statements (the rule of §8.4); otherwise `query.functionNotInlinable`. An `if` or `switch` expression becomes `CASE`. Outside a query the interpreter runs any stored function.
+- **Errors at run time.** An error inside a stored function names it in `params.function`, and its range is inside the function's source. The innermost stored function wins.
+
+**What a host learns.** `analysis.storedFunctions` lists the stored functions a program calls, directly and through other stored functions, each once, with the host's version: `[{ name: 'vatOf', version: 3 }]`. A call adds only what its arguments read, so `dependsOn(field)` and the tier see through it.
+
+**A condition as SQL for the host.** `prepared.compileRowSql({ table, alias, paramOffset?, clock? })` turns a boolean program over the record into **one SQL boolean** for the host's own `WHERE` (Shamsine puts a grid filter with a function call into its query this way). `.field` is `"alias"."sqlName"`, every value is a parameter (the first one is `$(paramOffset + 1)`), stored functions are copied in, and `NOW()` / `TODAY()` become parameters from the given clock. It answers `{ ok: true, text, params }`, or `{ ok: false, refused, error }`: `compile.notRowSql` for a program that reads a link or a table, calls a host function, reads a host input, reads users or groups, reads the whole record or `$`, has statements, or is not `BOOLEAN`; the compiler's own code (for example `query.functionNotInlinable`) for a part with no SQL form.
 
 ---
 

@@ -9,6 +9,7 @@
 import type { MinabRuleContext, MinabSchema } from '../language/schema.js';
 import type { SqlQuery } from '../language/minab-executor.js';
 import type { HostFunctionDeclaration, HostInputType } from '../language/host-declarations.js';
+import type { StoredFunctionDeclaration, StoredFunctionDiagnostic } from '../language/stored-functions.js';
 import type { ClockPort, DataPort, DirectoryPort, EventSink, HostFunctions, WritePort } from './ports.js';
 import type { Limits } from './limits.js';
 import type { PolicyIr, PolicyReads } from '../policy/compile-ir.js';
@@ -60,6 +61,13 @@ export interface MinabOptions {
      * each run (`RunInputs.hostInputs`).
      */
     inputs?: Record<string, HostInputType>;
+    /**
+     * Functions the host stores as Minab source (flows WFC.1), for example `vatOf`. A program calls one by name, like a
+     * `fn` it declared at its top. Each must be pure (no table, record, host input, special user, clock, host function
+     * or write) and they may not call each other in a cycle. They are checked once, on the first `prepare` or
+     * `libraryDiagnostics` call; a function with an error is left out (a call to it is `call.unknownFunction`).
+     */
+    storedFunctions?: StoredFunctionDeclaration[];
     /** The default rule context of `prepare`. A call can give its own. */
     ruleContext?: MinabRuleContext;
     /**
@@ -272,6 +280,8 @@ export interface ProgramAnalysis {
     hostFunctions: string[];
     /** Functions declared in the program and called (also through other functions). */
     userFunctions: string[];
+    /** Stored functions called (flows WFC.1), directly or through other stored functions, by name, with the host's version. */
+    storedFunctions: Array<{ name: string; version: string | number }>;
     /** Built-in functions called. */
     builtins: string[];
     /** The program reads users or groups (`@name`, `@@name`, a user column, a directory host function). It needs the directory port. */
@@ -314,9 +324,33 @@ export interface PreparedProgram {
      * (`eval.groupNotFound`, `eval.userNotFound`). Any other program: a `TypeError`.
      */
     compilePolicy(options?: CompilePolicyOptions): Promise<CompilePolicyResult>;
+    /**
+     * A boolean program over the record (`.` of `options.table`) as one SQL condition for the host's own `WHERE` (flows
+     * WFC.1). It reads only the row's own columns, literals, built-ins and stored functions; anything else (a link, a
+     * query, a host function, a host input, statements) is refused with `compile.notRowSql`.
+     */
+    compileRowSql(options: RowSqlOptions): RowSqlResult;
     /** Never throws for a failed program: the answer says `ok: false`. */
     run(inputs?: RunInputs, ports?: RunPorts, options?: RunOptions): Promise<RunResult>;
 }
+
+/** Options of `compileRowSql` (flows WFC.1). */
+export interface RowSqlOptions {
+    /** The table of the row: the `recordTable` of the rule context the program was prepared with. */
+    table: string;
+    /** The SQL alias of that table in the host's statement. Minab quotes it. */
+    alias: string;
+    /** The host's statement already has this many parameters: the first one of this condition is `$(paramOffset + 1)`. Default 0. */
+    paramOffset?: number;
+    /** `NOW()` and `TODAY()` become parameters from this clock. Default: the system clock, in UTC. */
+    clock?: ClockPort;
+}
+
+/**
+ * What `compileRowSql` answers: one SQL boolean for the host's own `WHERE` (column names from the schema's `sqlName`,
+ * every value a parameter), or the code of the reason it cannot be one.
+ */
+export type RowSqlResult = { ok: true; text: string; params: unknown[] } | { ok: false; refused: string; error: MinabError };
 
 /** Numbers about the service cache. Useful in tests and in a health check. */
 export interface CacheStats {
@@ -334,6 +368,11 @@ export interface CacheStats {
 export interface Minab {
     /** Parses and checks. Resolves with diagnostics for a bad program. Rejects only for a bad call. */
     prepare(source: string, options?: PrepareOptions): Promise<PreparedProgram>;
+    /**
+     * The problems of the stored functions (flows WFC.1), each with the function's name and a range inside its source.
+     * Empty when every stored function is clean (or there are none).
+     */
+    libraryDiagnostics(): Promise<StoredFunctionDiagnostic[]>;
     /** How full the service cache is, and how often it was hit. */
     cacheStats(): CacheStats;
     /** Frees the caches. A disposed runtime throws on use. */

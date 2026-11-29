@@ -530,9 +530,10 @@ export class MinabTypeChecker {
 
     // ---- functions (spec §5.3, §8) --------------------------------------
 
+    /** A `fn` of the program, else a stored function (flows WFC.1). */
     private findFunctionDecl(node: AstNode, name: string): FunctionDecl | undefined {
         const model = AstUtils.getContainerOfType(node, isModel);
-        return model?.declarations.find((d): d is FunctionDecl => isFunctionDecl(d) && d.name === name);
+        return model?.declarations.find((d): d is FunctionDecl => isFunctionDecl(d) && d.name === name) ?? this.schema.getStoredFunction(name);
     }
 
     /** The unit of a date function must be a text literal from the list for the argument types (D21). */

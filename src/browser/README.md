@@ -9,7 +9,7 @@ them over a message bridge and waits for the answer (decision D30).
 
 ## Files
 
-- `index.ts`: `createWorkerMinab({ worker, schema, functions, inputs, ... })`. It has `prepare` and
+- `index.ts`: `createWorkerMinab({ worker, schema, functions, storedFunctions, inputs, ... })`. It has `prepare` and
   `run` like `createMinab`, but `prepare`, `compile` and `run` are asynchronous. `dependsOn` is not.
 - `index.ts` also has `complete`, `hover` and `signatureHelp` (phase E5). They send an `editor` message, and the
   worker answers with `src/editor/`. No `prepare` is needed, and the worker keeps no program for them.

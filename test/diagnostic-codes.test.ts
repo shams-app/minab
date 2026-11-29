@@ -114,6 +114,7 @@ const CASES: Record<DiagnosticCode, Case> = {
     'compile.hostFunctionInSql': { via: 'runtime' }, // needs host declarations: test/ports.test.ts
     'compile.notGroupExpression': { via: 'runtime' }, // test/sql-compilation.test.ts (P2)
     'compile.nothingToCompile': { via: 'runtime' }, // test/runtime.test.ts
+    'compile.notRowSql': { via: 'runtime' }, // test/stored-functions-sql.test.ts (flows WFC.1)
     'compile.notSql': { via: 'runtime' }, // test/run-errors.test.ts
     'compile.programHasErrors': { via: 'runtime' }, // test/runtime.test.ts
 
@@ -145,6 +146,9 @@ const CASES: Record<DiagnosticCode, Case> = {
     'eval.writeModeMissing': { via: 'runtime' }, // test/writes.test.ts
     'eval.writesNotSupported': { via: 'runtime' }, // test/ports.test.ts
 
+    'function.nameTaken': { via: 'runtime' }, // needs stored functions: test/stored-functions.test.ts (flows WFC.1)
+    'function.notPure': { via: 'runtime' }, // test/stored-functions.test.ts
+    'function.recursive': { via: 'runtime' }, // test/stored-functions.test.ts
     'groupExpression.unsupported': { via: 'validator', program: 'FROM Order SELECT .total', setting: 'group' },
 
     'limit.callDepth': { via: 'runtime' }, // test/limits.test.ts
@@ -283,7 +287,7 @@ describe('the registry', () => {
 
     test.each(codes)('%s has the form <area>.<camelCaseName>, a message and an explanation', code => {
         expect(code).toMatch(
-            /^((syntax|scope|aggregate|groupExpression|type|null|call|compile|compat|deprecated|eval|limit|data|policy|query|rule|wire)\.[a-z][A-Za-z0-9]*|cancelled)$/
+            /^((syntax|scope|aggregate|function|groupExpression|type|null|call|compile|compat|deprecated|eval|limit|data|policy|query|rule|wire)\.[a-z][A-Za-z0-9]*|cancelled)$/
         );
         const entry = DIAGNOSTICS[code as DiagnosticCode];
         expect(entry.doc.length).toBeGreaterThan(10);

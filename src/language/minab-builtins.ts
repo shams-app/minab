@@ -505,22 +505,44 @@ function common(name: string, nullableWhen: (args: MinabType[]) => boolean): Pic
     };
 }
 
+/**
+ * Flows WFC.1: the optional language of `UPPER` and `LOWER`. Only `'tr'` (Turkish) is known: there `i` ↔ `İ` and
+ * `ı` ↔ `I`. Without it the case mapping follows no language, as before.
+ */
+const LANGUAGE: BuiltinParam = { kind: 'text', optional: true };
+
+function caseLanguage(name: string, value: unknown): 'tr' | undefined {
+    if (value === undefined) return undefined;
+    if (value === 'tr') return 'tr';
+    throw new BuiltinError(`${name}: unknown language ${JSON.stringify(value)}; the only language is 'tr'`);
+}
+
+/** In SQL the language must be the literal `'tr'`; the four Turkish letters are mapped with `translate` first, so no collation is needed. */
+function sqlCaseLanguage(name: string, arg: SqlArg | undefined): 'tr' | undefined {
+    if (arg === undefined) return undefined;
+    if (arg.literal === 'tr' && arg.sql === '') return 'tr';
+    throw new BuiltinError(`${name} has a SQL form only with the text literal 'tr' as its language`);
+}
+
 const SCALARS: BuiltinSignature[] = [
     {
         name: 'LOWER',
         kind: 'scalar',
-        params: [TEXT],
+        params: [TEXT, LANGUAGE],
+        // The language is read from the text literal in SQL, like a date unit (it is not a parameter of the statement).
+        unitAt: 1,
         returns: sameText,
-        evaluate: args => text(args[0]).toLowerCase(),
-        sql: args => `lower(${asText(args[0])})`
+        evaluate: args => (caseLanguage('LOWER', args[1]) === 'tr' ? text(args[0]).toLocaleLowerCase('tr') : text(args[0]).toLowerCase()),
+        sql: args => (sqlCaseLanguage('LOWER', args[1]) === 'tr' ? `lower(translate(${asText(args[0])}, 'İI', 'iı'))` : `lower(${asText(args[0])})`)
     },
     {
         name: 'UPPER',
         kind: 'scalar',
-        params: [TEXT],
+        params: [TEXT, LANGUAGE],
+        unitAt: 1,
         returns: sameText,
-        evaluate: args => text(args[0]).toUpperCase(),
-        sql: args => `upper(${asText(args[0])})`
+        evaluate: args => (caseLanguage('UPPER', args[1]) === 'tr' ? text(args[0]).toLocaleUpperCase('tr') : text(args[0]).toUpperCase()),
+        sql: args => (sqlCaseLanguage('UPPER', args[1]) === 'tr' ? `upper(translate(${asText(args[0])}, 'iı', 'İI'))` : `upper(${asText(args[0])})`)
     },
     {
         name: 'TRIM',

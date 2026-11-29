@@ -7,7 +7,7 @@
  * and fill it with the parameters. Minab ships English only.
  *
  * Rules:
- *  - A code is `<area>.<camelCaseName>`. Areas: syntax, scope, aggregate, groupExpression, type, null, call, compile, compat, deprecated, eval, limit, data, policy, query, rule, wire.
+ *  - A code is `<area>.<camelCaseName>`. Areas: syntax, scope, aggregate, function, groupExpression, type, null, call, compile, compat, deprecated, eval, limit, data, policy, query, rule, wire.
  *    `deprecated.*` codes are warnings. A form that is going away gets one (D38). There is none today.
  *    One code has no area: `cancelled` (the host aborted the run).
  *  - Keep the entries sorted by code. A test checks it.
@@ -37,6 +37,17 @@ function entry<P extends DiagnosticParams = NoParams>(value: DiagnosticEntry<P>)
 
 const error = 'error' as const;
 const warning = 'warning' as const;
+
+/** The words of `function.notPure`'s `what`. */
+const PURITY_WORDS: Record<string, string> = {
+    table: 'a table',
+    record: 'the record',
+    hostInput: 'a host input',
+    specialUser: 'a special user or group',
+    clock: 'the clock',
+    hostFunction: 'a host function',
+    write: 'writes'
+};
 
 export const DIAGNOSTICS = {
     'aggregate.fieldOutsideAggregate': entry<{ name: string }>({
@@ -163,6 +174,11 @@ export const DIAGNOSTICS = {
         severity: error,
         message: () => 'this program is not a group expression, so it has no SQL fragment for a group',
         doc: 'compileGroupExpression works only for a program prepared with ruleContext.groupTable. Use compile for any other program.'
+    }),
+    'compile.notRowSql': entry<{ reason: string }>({
+        severity: error,
+        message: p => `this program cannot be one SQL condition on a row: ${p.reason}`,
+        doc: "compileRowSql turns a condition on the row of one table into SQL. It reads only the row's own columns, literals, built-ins and stored functions. Read a link, a query, a host function or a host input in the interpreter instead (run)."
     }),
     'compile.notSql': entry<{ reason: string }>({
         severity: error,
@@ -306,6 +322,21 @@ export const DIAGNOSTICS = {
         doc: 'The program writes data, and the host gave run no write port. Give a write port, or remove the write.'
     }),
 
+    'function.nameTaken': entry<{ name: string; by: string }>({
+        severity: error,
+        message: p => `the name "${p.name}" is taken by a ${p.by}`,
+        doc: 'A stored function needs a name of its own: no other stored function, host function or host input has it, and a program may not declare a fn with the name of a stored function. Rename one of them.'
+    }),
+    'function.notPure': entry<{ name: string; what: string }>({
+        severity: error,
+        message: p => `the stored function "${p.name}" is not pure: it reads ${PURITY_WORDS[p.what] ?? p.what}`,
+        doc: 'A stored function gives the same answer for the same arguments everywhere. It may not read a table, the record, a host input, a special user or group, the clock (NOW, TODAY), call a host function, or write. Pass the value as an argument instead.'
+    }),
+    'function.recursive': entry<{ name: string; chain: string }>({
+        severity: error,
+        message: p => `the stored function "${p.name}" calls itself: ${p.chain}`,
+        doc: 'Stored functions may call each other, but never in a cycle, so every call ends and every call can be copied into SQL. Break the cycle.'
+    }),
     'groupExpression.unsupported': entry<{ construct: string }>({
         severity: error,
         message: p => `${p.construct} is not allowed in a group expression`,

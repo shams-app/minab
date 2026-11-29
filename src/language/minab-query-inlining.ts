@@ -19,8 +19,7 @@ import {
     isSubquery,
     type Expression,
     type FunctionDecl,
-    type GroupKey,
-    type Model
+    type GroupKey
 } from './generated/ast.js';
 import { isBuiltinName } from './minab-builtins.js';
 
@@ -39,23 +38,25 @@ function plainPathName(expr: Expression): string | undefined {
     return isPath ? expr.member : undefined;
 }
 
-/** The user `fn` a call names, found in the model that holds the call. */
-export function findUserFunction(node: AstNode, name: string): FunctionDecl | undefined {
+/** Finds a stored function by name (flows WFC.1). */
+export type StoredLookup = (name: string) => FunctionDecl | undefined;
+
+/** The user `fn` a call names, found in the model that holds the call, else among the stored functions. */
+export function findUserFunction(node: AstNode, name: string, stored?: StoredLookup): FunctionDecl | undefined {
     if (isBuiltinName(name)) return undefined;
     const model = AstUtils.getContainerOfType(node, isModel);
-    return model?.declarations.find((d): d is FunctionDecl => isFunctionDecl(d) && d.name === name);
+    return model?.declarations.find((d): d is FunctionDecl => isFunctionDecl(d) && d.name === name) ?? stored?.(name);
 }
 
 /** Why a function cannot be inlined, in words for the error message. `undefined` means it can. */
-export function inlineBlocker(decl: FunctionDecl, isHostFunction: (name: string) => boolean): string | undefined {
-    return blockerOf(decl, isHostFunction, []);
+export function inlineBlocker(decl: FunctionDecl, isHostFunction: (name: string) => boolean, stored?: StoredLookup): string | undefined {
+    return blockerOf(decl, isHostFunction, [], stored);
 }
 
-function blockerOf(decl: FunctionDecl, isHost: (name: string) => boolean, stack: FunctionDecl[]): string | undefined {
+function blockerOf(decl: FunctionDecl, isHost: (name: string) => boolean, stack: FunctionDecl[], stored?: StoredLookup): string | undefined {
     if (decl.body.length > 0) return 'it has statements';
     if (!decl.tail) return 'it has no result expression';
     if (isQuery(decl.tail)) return 'it contains a query';
-    const model = AstUtils.getContainerOfType(decl, isModel) as Model | undefined;
     const path = [...stack, decl];
     for (const node of [decl.tail, ...AstUtils.streamAllContents(decl.tail)]) {
         if (isQuery(node) || isSubquery(node)) return 'it contains a query';
@@ -65,10 +66,10 @@ function blockerOf(decl: FunctionDecl, isHost: (name: string) => boolean, stack:
         const name = node.callee.name;
         if (isBuiltinName(name)) continue;
         if (isHost(name)) return `it calls the host function "${name}"`;
-        const callee = model?.declarations.find((d): d is FunctionDecl => isFunctionDecl(d) && d.name === name);
+        const callee = findUserFunction(node, name, stored);
         if (!callee) continue;
         if (path.includes(callee)) return 'it calls itself (recursion)';
-        const inner = blockerOf(callee, isHost, path);
+        const inner = blockerOf(callee, isHost, path, stored);
         if (inner) return `it calls "${name}", and ${inner}`;
     }
     return undefined;

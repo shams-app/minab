@@ -85,7 +85,7 @@ import {
     type UpdateStatement
 } from './generated/ast.js';
 import { coded, type DiagnosticCode, type DiagnosticParams, type ParamsArgs } from './diagnostics/codes.js';
-import { getBuiltin, isBuiltinName, type BuiltinClock, type BuiltinSignature, type SqlArg, type SqlClock } from './minab-builtins.js';
+import { BuiltinError, getBuiltin, isBuiltinName, type BuiltinClock, type BuiltinSignature, type SqlArg, type SqlClock } from './minab-builtins.js';
 import type { SqlQuery } from './minab-executor.js';
 import { findUserFunction, groupKeyName, inlineBlocker } from './minab-query-inlining.js';
 import { jsonNumber, sqlParameter } from './values.js';
@@ -521,6 +521,23 @@ export class MinabSqlCompiler {
             clock
         );
         return compiled.ok ? { ok: true, sql: compiled.query.text } : compiled;
+    }
+
+    /**
+     * Flows WFC.1: a condition on the row of one table as one SQL boolean, for the host's own `WHERE`. `.` is the row
+     * `alias` of `table`: a column is `"alias"."sqlName"`, and every value is a parameter from `$1`. A stored (or
+     * program) function call is copied in, as inside a query. The caller checks first that the condition reads nothing
+     * but the row's own columns (`compileRowSql` in `src/runtime/prepare.ts`).
+     */
+    compileRowCondition(expr: Expression, table: string, alias: string, clock?: BuiltinClock): SqlResult {
+        return this.run(
+            ctx => {
+                const scope: SqlScope = { alias, table: this.table(table).name, named: new Map() };
+                return this.condition(expr, ctx, [scope]);
+            },
+            NO_OUTER_SCOPE,
+            clock
+        );
     }
 
     /**
@@ -1897,7 +1914,7 @@ export class MinabSqlCompiler {
         }
         if (isNameRef(callee) && !isBuiltinName(callee.name)) {
             // Only inside a query: a call outside one belongs to the interpreter, which runs the function.
-            const decl = scopes.length > 0 ? findUserFunction(expr, callee.name) : undefined;
+            const decl = scopes.length > 0 ? findUserFunction(expr, callee.name, this.storedLookup) : undefined;
             if (decl) return this.inlineCall(decl, expr, ctx, scopes);
         }
         if (!isNameRef(callee) || !isBuiltinName(callee.name)) {
@@ -1955,7 +1972,7 @@ export class MinabSqlCompiler {
      * That is correct, because an expression in SQL has no side effects.
      */
     private inlineCall(decl: FunctionDecl, expr: CallExpression, ctx: Ctx, scopes: SqlScope[]): string {
-        const reason = inlineBlocker(decl, name => !!this.schema.getHostFunction(name));
+        const reason = inlineBlocker(decl, name => !!this.schema.getHostFunction(name), this.storedLookup);
         if (reason) failCoded('query.functionNotInlinable', { name: decl.name, reason });
         if (expr.args.length !== decl.params.length) fail(`${decl.name} takes ${decl.params.length} argument(s)`);
         const outer = this.inlineParams;
@@ -1967,6 +1984,9 @@ export class MinabSqlCompiler {
         });
         return this.withParams(params, () => `(${this.expression(decl.tail as Expression, ctx, scopes)})`);
     }
+
+    /** Stored functions, by name (flows WFC.1). */
+    private readonly storedLookup = (name: string) => this.schema.getStoredFunction(name);
 
     /** The parameters of the function being inlined right now, by name. */
     private inlineParams: Map<string, () => string> | undefined;
@@ -1992,7 +2012,13 @@ export class MinabSqlCompiler {
             base: this.baseOf(arg),
             literal: isStringLiteral(arg) ? arg.value : undefined
         }));
-        return builtin.sql(args, ctx.sqlClock);
+        try {
+            return builtin.sql(args, ctx.sqlClock);
+        } catch (e) {
+            // A built-in that has no SQL form for these arguments (flows WFC.1: `UPPER(x, lang)` with no literal language).
+            if (e instanceof BuiltinError) fail(e.message);
+            throw e;
+        }
     }
 
     /** The base type of a single-valued expression, when the type checker is there and knows it. */

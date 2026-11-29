@@ -69,7 +69,10 @@ export { routeByTier } from './route.js';
 export type { LocalMinab, RoutedProgram, RouteOptions, StoredProgram, TierRouter } from './route.js';
 
 /** Options of `createWorkerMinab`: the runtime options, and a function that makes the worker. */
-export interface WorkerMinabOptions extends Pick<MinabOptions, 'schema' | 'functions' | 'inputs' | 'ruleContext' | 'limits' | 'serviceCacheSize' | 'mode'> {
+export interface WorkerMinabOptions extends Pick<
+    MinabOptions,
+    'schema' | 'functions' | 'storedFunctions' | 'inputs' | 'ruleContext' | 'limits' | 'serviceCacheSize' | 'mode'
+> {
     /**
      * Makes the worker. A web app writes:
      * `() => new Worker(new URL('@shamsine/minab/browser/worker', import.meta.url), { type: 'module' })`.

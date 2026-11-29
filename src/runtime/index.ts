@@ -18,6 +18,8 @@ export type {
     PreparedProgram,
     ProgramAnalysis,
     ProgramKind,
+    RowSqlOptions,
+    RowSqlResult,
     RunInputs,
     RunOptions,
     RunPorts,
@@ -73,6 +75,7 @@ export type {
     WriteTransaction
 } from './ports.js';
 export { HostDeclarationError } from '../language/host-declarations.js';
+export type { ImpureRead, StoredFunctionDeclaration, StoredFunctionDiagnostic } from '../language/stored-functions.js';
 export { WIRE_VERSIONS, WireError, decodeValue, encodeValue, parseRequest, parseResponse, wireErrorResponse, wireScalar } from './wire.js';
 export type {
     Json,

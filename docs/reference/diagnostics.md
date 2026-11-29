@@ -143,6 +143,16 @@ A function call is wrong.
 | `call.userArity` | error | "{name}" expects {expected} argument(s), got {actual} | `name`, `expected`, `actual` | A user function needs one argument for each declared parameter. Add or remove arguments. |
 | `call.wrongArgumentCount` | error | {name} expects {expected} argument(s), got {actual} | `name`, `expected`, `actual` | A built-in function needs the number of arguments its signature says. Some arguments are optional, and some functions take any number from a minimum on. Add or remove arguments. |
 
+## function
+
+A stored function breaks a rule of the library (flows WFC.1, spec §8.8).
+
+| Code | Severity | Message | Parameters | What to do |
+| --- | --- | --- | --- | --- |
+| `function.nameTaken` | error | the name "{name}" is taken by a {by} | `name`, `by` | A stored function needs a name of its own: no other stored function, host function or host input has it, and a program may not declare a fn with the name of a stored function. Rename one of them. |
+| `function.notPure` | error | the stored function "{name}" is not pure: it reads {what} | `name`, `what` | A stored function gives the same answer for the same arguments everywhere. It may not read a table, the record, a host input, a special user or group, the clock (NOW, TODAY), call a host function, or write. Pass the value as an argument instead. |
+| `function.recursive` | error | the stored function "{name}" calls itself: {chain} | `name`, `chain` | Stored functions may call each other, but never in a cycle, so every call ends and every call can be copied into SQL. Break the cycle. |
+
 ## compile
 
 A program cannot become SQL.
@@ -153,6 +163,7 @@ A program cannot become SQL.
 | `compile.directoryInSql` | error | {part} reads users or groups for each row, and a query cannot ask the directory for each row | `part` | A query can use a person or a group that does not depend on the row (@currentUser, @@Sales, a route of the current user), and compare a user column with it. This part depends on each row (a route of a column, groupsOf of a column, a column of the user in a column such as .owner.name), so the database cannot answer it. Read the value outside the query, or compare user ids. |
 | `compile.hostFunctionInSql` | error | "{name}" is a host function — it runs in the host, never in SQL | `name` | A host function is the host's own code, so it cannot become SQL. Use the interpreter (run), or move the call out of the query. |
 | `compile.notGroupExpression` | error | this program is not a group expression, so it has no SQL fragment for a group | none | compileGroupExpression works only for a program prepared with ruleContext.groupTable. Use compile for any other program. |
+| `compile.notRowSql` | error | this program cannot be one SQL condition on a row: {reason} | `reason` | compileRowSql turns a condition on the row of one table into SQL. It reads only the row's own columns, literals, built-ins and stored functions. Read a link, a query, a host function or a host input in the interpreter instead (run). |
 | `compile.notSql` | error | this program does not compile to SQL on its own: {reason} | `reason` | Part of the program has no SQL form (for example a user function or a statement). The interpreter runs it; use run instead of compile. |
 | `compile.nothingToCompile` | error | nothing to compile: the program has no query or expression | none | A program with only declarations has no value to turn into SQL. Add a query or an expression at the end. |
 | `compile.programHasErrors` | error | the program has errors, so it cannot be compiled | none | Fix the diagnostics of the program first. A program with errors is never compiled. |

@@ -6,6 +6,7 @@
  */
 
 import { resolveHostDeclarations } from '../language/host-declarations.js';
+import { buildStoredLibrary, checkStoredDeclarations, type StoredFunctionDiagnostic, type StoredLibrary } from '../language/stored-functions.js';
 import { DEFAULT_RULE_CONTEXT, type MinabRuleContext, type MinabSchema } from '../language/schema.js';
 import { resolveLimits } from './limits.js';
 import { LANGUAGE_VERSION, migrate } from './migrate.js';
@@ -13,6 +14,7 @@ import { policyRuleContext, ROUTE_PREFIX, type PolicyOptions } from '../policy/p
 import { prepareProgram, refusedByVersion } from './prepare.js';
 import { DEFAULT_SERVICE_CACHE_SIZE, ServiceCache } from './service-cache.js';
 import type { CacheStats, Minab, MinabOptions, PrepareOptions, PreparedProgram } from './types.js';
+import type { ServiceSet } from './service-cache.js';
 
 /** `groupTable` makes a group expression (P1). It names a table of the schema and cannot be combined with a record rule or a field rule. */
 function checkGroupContext(context: MinabRuleContext, schema: MinabSchema): void {
@@ -35,6 +37,19 @@ export function createMinab(options: MinabOptions): Minab {
     const localHostFunctions = new Set([...host.functions.values()].filter(f => f.local).map(f => f.name));
     let disposed = false;
     let counter = 0;
+    // Flows WFC.1: the stored functions. The host's mistakes throw now; the library is checked once, when first needed.
+    const storedFunctions = [...(options.storedFunctions ?? [])];
+    checkStoredDeclarations(storedFunctions);
+    let library: Promise<{ library: StoredLibrary; diagnostics: StoredFunctionDiagnostic[] }> | undefined;
+    const ensureLibrary = () =>
+        (library ??= buildStoredLibrary(cache.get(options.schema, DEFAULT_RULE_CONTEXT, host), storedFunctions, host).catch(error => {
+            library = undefined;
+            throw error;
+        }));
+    const withLibrary = async (set: ServiceSet): Promise<ServiceSet> => {
+        if (storedFunctions.length > 0) set.services.schema.attachStoredLibrary((await ensureLibrary()).library);
+        return set;
+    };
 
     return {
         async prepare(source: string, prepareOptions: PrepareOptions = {}): Promise<PreparedProgram> {
@@ -52,7 +67,7 @@ export function createMinab(options: MinabOptions): Minab {
                 ruleContext = policyRuleContext(ruleContext, expect, policy.options);
             }
             checkGroupContext(ruleContext, options.schema);
-            const set = cache.get(options.schema, ruleContext, host);
+            const set = await withLibrary(cache.get(options.schema, ruleContext, host));
             // One URI for each call: calls may overlap, and a shared URI would make them fight.
             const uri = `minab:///prepared/${counter++}.minab`;
             let text = source;
@@ -88,6 +103,11 @@ export function createMinab(options: MinabOptions): Minab {
                 options.localDirectory,
                 policy && { ...policy, source: text, prefixLength: prefix.length, prefixLines: prefix === '' ? 0 : 1 }
             );
+        },
+        async libraryDiagnostics(): Promise<StoredFunctionDiagnostic[]> {
+            if (disposed) throw new Error('this Minab runtime was disposed');
+            if (storedFunctions.length === 0) return [];
+            return [...(await ensureLibrary()).diagnostics];
         },
         cacheStats(): CacheStats {
             return { size: cache.size, created: cache.created, hits: cache.hits, openDocuments: cache.openDocuments() };
