@@ -85,6 +85,11 @@ function callableNames(doc: EditorDocument): Set<string> {
     const names = new Set<string>(builtinNames());
     doc.document.parseResult.value.declarations.filter(isFunctionDecl).forEach(f => names.add(f.name));
     doc.services.schema.hostFunctions().forEach((_, name) => names.add(name));
+    // Flows WFC.1: the stored functions too.
+    doc.services.schema
+        .storedLibrary()
+        .names()
+        .forEach(name => names.add(name));
     return names;
 }
 

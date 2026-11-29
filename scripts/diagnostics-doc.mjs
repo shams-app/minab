@@ -25,6 +25,7 @@ const AREAS = {
     type: 'A type rule is broken. Minab never converts types by itself (spec §5.5).',
     null: 'A null rule is broken (spec §7.7).',
     call: 'A function call is wrong.',
+    function: 'A stored function breaks a rule of the library (flows WFC.1, spec §8.8).',
     compile: 'A program cannot become SQL.',
     compat: 'A program was stored for another language version (D38).',
     deprecated: 'A form still works but will be removed (D38). None today.',

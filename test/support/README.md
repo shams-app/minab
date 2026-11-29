@@ -10,6 +10,7 @@ Code shared by the test suites.
 - `json-schema.ts`: `jsonSchemaErrors(schema, value)`, a small JSON Schema (2020-12) checker. It throws on a keyword it does not know, so a schema that grows one fails loudly.
 - `keywords.ts`: `ALL_KEYWORDS`, every alphabetic keyword of the grammar (read from the generated grammar).
 - `minab.ts`: builds the language services for a schema, parses, checks and runs a program, and compares answers.
+- `stored-functions.ts`: `invoiceSchema()` and the stored function `vatOf`, shared by the stored function tests (flows WFC.1).
 
 ## Rules
 

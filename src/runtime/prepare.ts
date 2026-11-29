@@ -31,11 +31,14 @@ import type {
     CompileResult,
     ExpectedType,
     MinabDiagnostic,
+    MinabError,
     MinabSeverity,
     PreparedProgram,
     ProgramAnalysis,
     RunInputs,
     RunOptions,
+    RowSqlOptions,
+    RowSqlResult,
     RunPorts,
     RunResult,
     SourceRange
@@ -156,6 +159,28 @@ class Prepared implements PreparedProgram {
         return { ok: false, error: { code: compiled.code, message: compiled.reason, ...(range ? { range } : {}), params: compiled.params } };
     }
 
+    compileRowSql(options: RowSqlOptions): RowSqlResult {
+        if (typeof options?.table !== 'string' || typeof options.alias !== 'string') throw new TypeError('compileRowSql needs options.table and options.alias');
+        const offset = options.paramOffset ?? 0;
+        if (!Number.isInteger(offset) || offset < 0) throw new TypeError('compileRowSql: paramOffset must be a whole number of 0 or more');
+        if (!this.ok) return refused('compile.programHasErrors', runError('compile.programHasErrors', undefined));
+        const notRow = (reason: string): RowSqlResult => refused('compile.notRowSql', runError('compile.notRowSql', undefined, { reason }));
+        if (this.recordTable !== options.table)
+            return notRow(`the program was prepared for the record of ${this.recordTable ?? 'no table'}, not ${options.table}`);
+        const model = this.model;
+        const tail = model?.tail;
+        if (!model || !tail) return refused('compile.nothingToCompile', runError('compile.nothingToCompile', undefined));
+        const reason = rowSqlBlocker(model, tail, this.resultType, this.analysis);
+        if (reason) return notRow(reason);
+        const clock = options.clock ?? SYSTEM_CLOCK;
+        const compiled = this.compiler.compileRowCondition(tail as Expression, options.table, options.alias, { now: clock.now(), timeZone: clock.timeZone });
+        if (!compiled.ok) {
+            const range = tail.$cstNode?.range;
+            return refused(compiled.code, { code: compiled.code, message: compiled.reason, ...(range ? { range } : {}), params: compiled.params });
+        }
+        return { ok: true, text: offset === 0 ? compiled.query.text : shiftParams(compiled.query.text, offset), params: compiled.query.params };
+    }
+
     async run(inputs: RunInputs = {}, ports: RunPorts = {}, options: RunOptions = {}): Promise<RunResult> {
         if (!this.ok || !this.model) return { ok: false, error: runError('eval.programInvalid', undefined) };
         // The limits of the run: never above the host's.
@@ -203,6 +228,30 @@ class Prepared implements PreparedProgram {
             events?.emit({ kind: 'timing', phase: 'run', durationMs: performance.now() - started });
         }
     }
+}
+
+function refused(code: string, error: MinabError): RowSqlResult {
+    return { ok: false, refused: code, error };
+}
+
+/** Why a program is not a condition on the row alone (flows WFC.1), in words. `undefined` means it is one. */
+function rowSqlBlocker(model: Model, tail: AstNode, resultType: string | undefined, analysis: ProgramAnalysis): string | undefined {
+    if (model.declarations.length > 0) return 'it has statements or declarations';
+    if (isQuery(tail)) return 'it is a query';
+    if (resultType?.replace('?', '') !== 'BOOLEAN') return 'its answer is not BOOLEAN';
+    if (analysis.tables.length > 0) return 'it reads a link or a table';
+    if (analysis.hostFunctions.length > 0) return `it calls the host function "${analysis.hostFunctions[0]}"`;
+    if (analysis.inputs.length > 0) return `it reads the host input "${analysis.inputs[0]}"`;
+    if (analysis.usesDirectory) return 'it reads users or groups';
+    if (analysis.readsWholeRecord) return 'it reads the whole record';
+    if (analysis.readsFieldValue) return 'it reads $';
+    if (analysis.writes) return 'it writes';
+    return undefined;
+}
+
+/** `$n` becomes `$(n + offset)`. Text in quotes is left alone. */
+function shiftParams(text: string, offset: number): string {
+    return text.replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'|\$(\d+)/g, (match, n: string | undefined) => (n === undefined ? match : `$${Number(n) + offset}`));
 }
 
 function budgetStats(budget: RunBudget): { statements: number; rows: number; writes: { statements: number; rows: number } } {

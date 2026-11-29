@@ -14,6 +14,8 @@
 
 import { GROUP_TABLE, scalarType, USER_TABLE, type MinabType, type ScalarType } from './minab-types.js';
 import { EMPTY_HOST, type ResolvedHost, type ResolvedHostFunction } from './host-declarations.js';
+import { StoredLibrary } from './stored-functions.js';
+import type { FunctionDecl } from './generated/ast.js';
 
 /**
  * A schema column's relational shape (spec §3).
@@ -245,5 +247,23 @@ export class SchemaProvider {
     /** True when the name belongs to the host: an input or a function (D11). */
     isHostName(name: string): boolean {
         return this.host.inputs.has(name) || this.host.functions.has(name);
+    }
+
+    // Flows WFC.1: stored functions.
+    private library: StoredLibrary = StoredLibrary.EMPTY;
+
+    /** The runtime gives the checked library of stored functions to each service set before a program is prepared. */
+    attachStoredLibrary(library: StoredLibrary): void {
+        this.library = library;
+    }
+
+    /** The `fn` of a stored function (it lives in the library document), or `undefined`. */
+    getStoredFunction(name: string): FunctionDecl | undefined {
+        return this.library.get(name);
+    }
+
+    /** The checked library. Empty when the host gives no stored functions. */
+    storedLibrary(): StoredLibrary {
+        return this.library;
     }
 }

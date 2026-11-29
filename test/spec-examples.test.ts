@@ -186,6 +186,8 @@ const NO_RECORD_VARIABLE =
     'uses `customer` as a record variable (`customer.id`), and no `let` can declare one yet: a record value only comes from a relation field';
 const NO_RECORD_TABLE = 'needs a record table with relations (doctor, customers) that the fixture does not have';
 
+const STORED_VAT = 'fn vatOf(amount: DECIMAL, rate: INTEGER): DECIMAL { ROUND(amount * rate / 100, 0) }';
+const STORED_NAMES = 'uses the stored function vatOf on an Invoice table the fixture does not have (test/stored-functions.test.ts runs these programs)';
 const HOST_NAMES = 'uses a host input and a host function, which the host declares at createMinab (R3 tests them in test/ports.test.ts)';
 const DIRECTORY_NAMES =
     'uses host functions of the directory and attributes with a scope, which the host declares (test/users-types.test.ts checks them with a directory)';
@@ -256,6 +258,11 @@ const CHECK: Record<string, CheckSetup> = {
     'showcase §14 #1': { context: 'none' },
     'showcase §15 #1': { parseOnly: HOST_NAMES },
     'showcase §15 #2': { parseOnly: HOST_NAMES },
+    // Flows WFC.1: a stored function is a `fn` the host gives; a stub with the same body stands in for it.
+    'showcase §15 #3': { prelude: () => STORED_VAT },
+    'showcase §15 #4': { context: 'none', prelude: () => STORED_VAT },
+    'spec §8.8 #1': { parseOnly: STORED_NAMES },
+    'spec §8.8 #2': { parseOnly: STORED_NAMES },
     'spec §7.8 #1': { context: 'users' },
     'spec §7.8 #2': { context: 'users' },
     'spec §7.8 #3': { context: 'users' },
