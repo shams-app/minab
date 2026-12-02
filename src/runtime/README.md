@@ -10,7 +10,8 @@ database driver. A test checks the imports.
 - `minab.ts`: `createMinab({ schema, functions?, storedFunctions?, inputs?, ruleContext?, limits?, mode?, serviceCacheSize? })`.
   It returns `{ prepare, libraryDiagnostics, cacheStats, dispose }`. `functions` and `inputs` are the host's
   declared functions and inputs (D27). They are checked here: a bad name or type word,
-  or a name that is a keyword of the grammar (`from`, `loop`), throws a `HostDeclarationError`.
+  or a name that is a keyword of the grammar (`from`, `loop`), throws a `HostDeclarationError`. An input may be a record of a table
+  (`'#Order'`, `'#Order?'`), a list of records (`'#Order[]'`) or an object with objects, records and users in it, up to 4 levels (WFC.4).
   `storedFunctions` (flows WFC.1, spec §8.8) are checked once, on the first `prepare` or `libraryDiagnostics`
   call, by `src/language/stored-functions.ts`; each service set gets the clean library (`SchemaProvider.attachStoredLibrary`).
 - `ports.ts`: the ports a host implements and gives to each `run`: `DataPort`, `WritePort`
@@ -44,6 +45,7 @@ Found at prepare time. Every list is sorted and has no duplicates.
 | `readsWholeRecord` | `.` or `^` alone is read, so any field can matter. |
 | `readsFieldValue` | `$` is read. |
 | `inputs` | Names that are not a variable, parameter, alias or loop variable. The host must give them. |
+| `inputReads` | The dotted paths the program reads from host inputs, as written: `request.customer.name`, `steps.managerApproval.comment`. A list used whole is its name, a filter's fields count under the list (`items.amount`), a key the program does not write ends in `*` (`steps.*`). |
 | `hostFunctions` | Called names that are not built-ins and not declared in the program. One that is not declared `local` makes `needsData` true. |
 | `userFunctions` | Functions declared in the program and called, also through other functions. |
 | `builtins` | Built-in functions called. |

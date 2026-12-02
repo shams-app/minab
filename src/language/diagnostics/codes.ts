@@ -281,10 +281,13 @@ export const DIAGNOSTICS = {
         doc: 'INTEGER values are whole numbers in the safe JavaScript range. Use DECIMAL for larger numbers.'
     }),
 
-    'eval.missingInput': entry<{ name: string }>({
+    'eval.missingInput': entry<{ name: string; path?: string }>({
         severity: error,
-        message: p => `the host input "${p.name}" has no value for this run`,
-        doc: 'The program reads a declared host input, but run got no value for it. Give a value in the hostInputs of run.'
+        message: p => {
+            const name = p.name;
+            return `the host input "${p.path ?? name}" has no value for this run`;
+        },
+        doc: 'The program reads a declared host input, but run got no value for it. Give a value in the hostInputs of run. For an object, a record or a list inside an input, `path` says which part is missing, for example steps.managerApproval.'
     }),
     'eval.notExactlyOne': entry<{ count: number }>({
         severity: error,

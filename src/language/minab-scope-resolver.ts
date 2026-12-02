@@ -108,6 +108,12 @@ export class MinabScopeResolver {
         this.receiverTyper = typer;
     }
 
+    /** The table of a host list of records (`items` declared as `#Order[]`): the rows a filter over it reads with `.`. */
+    private hostListTable(ref: NameRef): string | undefined {
+        const res = this.resolveNameRef(ref);
+        return res.found && res.scope.hostInput?.kind === 'collection' ? res.scope.hostInput.table : undefined;
+    }
+
     private directoryTableOf(expr: Expression): string | undefined {
         const type = this.receiverTyper?.(expr);
         return type && (type.kind === 'record' || type.kind === 'collection') && (type.table === USER_TABLE || type.table === GROUP_TABLE)
@@ -343,7 +349,7 @@ export class MinabScopeResolver {
                 const entry = outerLevels[i].aliases.get(receiver.name);
                 if (entry) return entry.tableName;
             }
-            return this.directoryTableOf(receiver);
+            return this.directoryTableOf(receiver) ?? this.hostListTable(receiver);
         }
         // CurrentRecord (`FROM .field`) and MemberAccess (`FROM .a.b`) — a
         // relation traversal chain, now resolvable (Phase 4): walk to the

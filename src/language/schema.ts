@@ -229,6 +229,14 @@ export class SchemaProvider {
         return this.host.functions.get(name);
     }
 
+    /**
+     * True for a made-up table of a host object (`@request`, `@request.customer`). Its `ref` and `collection` columns are
+     * values the host holds in memory, not relations: nothing of them is read through SQL.
+     */
+    isInputTable(name: string): boolean {
+        return this.host.inputTables.has(name);
+    }
+
     /** Every declared host input, with its type. The editor lists them. */
     hostInputs(): ReadonlyMap<string, MinabType> {
         return this.host.inputs;

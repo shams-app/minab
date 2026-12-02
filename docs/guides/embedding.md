@@ -176,7 +176,11 @@ await program.run(
 
 - A host **input** is a typed, read-only name (`currentUser.id`). You give its
   value in `RunInputs.hostInputs`. A declared input with no value is the run
-  error `eval.missingInput`.
+  error `eval.missingInput`. An input may also follow the schema: `'#Order'` is a record of the
+  table `Order` (its columns, links and users, as `.` in a rule), `'#Order[]'` is a list of such
+  records held in memory, and an object may hold objects, records and `USER` fields up to 4 levels
+  (`{ steps: { managerApproval: { approver: 'USER', comment: 'TEXT?' } } }`).
+  `prepared.analysis.inputReads` lists the paths a program reads from them.
 - A host **function** runs only in the interpreter, never in SQL. A program that
   calls one cannot be compiled to a single statement (`compile.hostFunctionInSql`).
   Its name needs a lowercase letter, so it can never collide with a built-in.

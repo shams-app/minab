@@ -136,7 +136,7 @@ import { NO_DIRECTORY_PORT, PortError, type WriteTransaction } from '../runtime/
 import type { MinabError, SourceRange, WriteMode } from '../runtime/types.js';
 import { coded } from './diagnostics/codes.js';
 import { JsonArrayError, removeAt, selectIndices, splitSelectors, updateAt, type ElementEvaluator } from './minab-json-writes.js';
-import { formatType, isDirectoryTable, isUserGroup, USER_TABLE, type LogicalTypeBase } from './minab-types.js';
+import { formatType, isDirectoryTable, isUserGroup, USER_TABLE, type LogicalTypeBase, type MinabType } from './minab-types.js';
 import { checkHostResult } from './host-declarations.js';
 
 export type MinabValue = unknown;
@@ -517,12 +517,79 @@ export class MinabInterpreter {
 
     /** A declared host input, read by bare name. The value comes from the host, per run. */
     private readHostInput(name: string, context: EvalContext): MinabValue {
-        if (!this.schema.getHostInput(name)) fail(`unknown name "${name}"`);
+        const type = this.schema.getHostInput(name);
+        if (!type) fail(`unknown name "${name}"`);
         const inputs = context.hostInputs;
         if (!inputs || !Object.hasOwn(inputs, name) || inputs[name] === undefined) {
             fail(coded('eval.missingInput', { name }).reason, 'eval.missingInput', { name });
         }
-        return inputs[name];
+        // A scalar, an array and a `JSON` value are given as they are. A record, a list of records and an object that holds
+        // more than scalars are read by their declaration, once in each run (flows WFC.4).
+        if (type.kind === 'scalar') return inputs[name];
+        let values = this.hostValues.get(context);
+        if (!values) this.hostValues.set(context, (values = new Map()));
+        if (!values.has(name)) values.set(name, this.hostInput(name, type, inputs[name]));
+        return values.get(name)!;
+    }
+
+    private readonly hostValues = new WeakMap<EvalContext, Map<string, MinabValue>>();
+
+    /** The run error for a part of a host input that the host did not give. `path` is the name and the keys down to it. */
+    private missingInput(root: string, path: string): never {
+        const params: Record<string, string> = path === root ? { name: root } : { name: root, path };
+        fail(coded('eval.missingInput', { name: root, ...(path === root ? {} : { path }) }).reason, 'eval.missingInput', params);
+    }
+
+    private hostInput(name: string, type: MinabType, raw: unknown): MinabValue {
+        if (type.kind === 'record' && this.schema.isInputTable(type.table)) {
+            // A flat object of scalars is given as it is. An object with a record, a list, an object or a user in it is read by its fields.
+            const plain = this.schema.getTable(type.table)!.columns.every(column => column.type.kind === 'scalar');
+            return raw === null || plain ? (raw as MinabValue) : this.hostObject(raw, type.table, name, name);
+        }
+        if (type.kind === 'record') {
+            if (raw === null) return type.nullable ? null : this.missingInput(name, name);
+            return this.hostRecordValue(raw, type.table, name);
+        }
+        if (type.kind === 'collection') return this.hostList(raw, type.table, name, name);
+        return raw as MinabValue;
+    }
+
+    /** An object of a host input: each field that is not a scalar is checked and read by its declaration. A missing one is `eval.missingInput` with its path. */
+    private hostObject(value: unknown, table: string, path: string, root: string): Row {
+        if (typeof value !== 'object' || value === null || Array.isArray(value)) fail(`the host input "${path}" must be an object`);
+        const given = value as Row;
+        const out: Row = { ...given };
+        for (const column of this.schema.getTable(table)!.columns) {
+            const type = column.type;
+            if (type.kind === 'scalar') continue;
+            const where = `${path}.${column.name}`;
+            const field = given[column.name];
+            const empty = field === null || field === undefined;
+            if (type.table === USER_TABLE) {
+                if (type.kind === 'collection') out[column.name] = usersColumn(field);
+                else out[column.name] = empty ? (type.nullable ? null : this.missingInput(root, where)) : userColumn(field);
+            } else if (type.kind === 'collection') {
+                out[column.name] = this.hostList(field, type.table, where, root);
+            } else if (this.schema.isInputTable(type.table)) {
+                out[column.name] = empty ? this.missingInput(root, where) : this.hostObject(field, type.table, where, root);
+            } else {
+                out[column.name] = empty ? (type.nullable ? null : this.missingInput(root, where)) : this.hostRecordValue(field, type.table, where);
+            }
+        }
+        return out;
+    }
+
+    /** A record of a table of the schema: its columns are read by their types, as for the record under validation. */
+    private hostRecordValue(value: unknown, table: string, path: string): Row {
+        if (typeof value !== 'object' || value === null || Array.isArray(value)) fail(`the host input "${path}" must be a record of the table "${table}"`);
+        return this.normalizeRecord(value as Row, table)!;
+    }
+
+    /** A list of records of a table: held in memory, each record read like a single one. */
+    private hostList(value: unknown, table: string, path: string, root: string): MinabValue[] {
+        if (value === null || value === undefined) this.missingInput(root, path);
+        if (!Array.isArray(value)) fail(`the host input "${path}" must be a list of records of the table "${table}"`);
+        return value.map((item, index) => this.hostRecordValue(item, table, `${path}[${index}]`));
     }
 
     private collectFunctions(model: Model): Map<string, FunctionDecl> {
@@ -683,9 +750,24 @@ export class MinabInterpreter {
     }
 
     private isRelationColumn(table: string | undefined, field: string): boolean {
-        if (!table) return false;
+        // A made-up table of a host object holds values the host gave: nothing of it is a relation to read.
+        if (!table || this.schema.isInputTable(table)) return false;
         const column = this.schema.getColumn(table, field);
         return column !== undefined && column.type.kind !== 'scalar' && !isDirectoryTable(column.type.table);
+    }
+
+    /** Is the expression a list of records that comes from a host input (`items`, `request.lines`), by its type? Such a list is read in memory. */
+    private isHostList(expr: Expression): boolean {
+        if (!this.typeChecker) return false;
+        let root: Expression = expr;
+        while (isMemberAccess(root) || isFilterAccess(root)) root = root.receiver;
+        if (!isNameRef(root) || !this.schema.getHostInput(root.name)) return false;
+        try {
+            const inferred = this.typeChecker.inferType(expr);
+            return inferred.ok && inferred.type.kind === 'collection' && !isDirectoryTable(inferred.type.table);
+        } catch {
+            return false;
+        }
     }
 
     /** The table a receiver's rows come from, when the interpreter can tell without evaluating it. */
@@ -699,8 +781,15 @@ export class MinabInterpreter {
         if (isNamedScope(expr) || isTableRef(expr)) return this.schema.getTable(expr.name)?.name;
         if (isNameRef(expr)) {
             const input = this.schema.getHostInput(expr.name);
-            return input?.kind === 'record' ? input.table : undefined;
+            return input?.kind === 'record' || input?.kind === 'collection' ? input.table : undefined;
         }
+        // A field of a host object that holds a record, a list of records or another object: the table of what it holds.
+        if (isMemberAccess(expr)) {
+            const table = this.staticTable(expr.receiver, state);
+            const column = table ? this.schema.getColumn(table, expr.member) : undefined;
+            return column && column.type.kind !== 'scalar' && !isDirectoryTable(column.type.table) ? column.type.table : undefined;
+        }
+        if (isFilterAccess(expr)) return this.isHostList(expr.receiver) ? this.staticTable(expr.receiver, state) : undefined;
         return undefined;
     }
 
@@ -728,7 +817,7 @@ export class MinabInterpreter {
             if (isDirectoryValue(receiver, expr.member)) return await this.directoryField(receiver, expr.member, state);
             // A key of a `JSON` value: a missing key, or a value that is not an object, gives `null` (spec §7.3.1).
             if (this.isJsonValue(expr.receiver)) return readJsonKey(receiver, expr.member);
-            return this.readField(receiver, expr.member);
+            return this.readMember(receiver, expr.member, expr.receiver, state);
         }
         if (isNameRef(expr)) return state.lookup(expr.name);
         if (isSpecialUserRef(expr)) {
@@ -815,7 +904,8 @@ export class MinabInterpreter {
             }
             if (!Array.isArray(receiver)) fail('a filter needs a collection');
             // The rows of a table have no position (spec §3.5): only an array source sets `.$index`.
-            return await this.filterArray(receiver, expr.filter, state, !this.isRelational(expr.receiver, state));
+            const hostTable = this.isHostList(expr.receiver) ? this.staticTable(expr.receiver, state) : undefined;
+            return await this.filterArray(receiver, expr.filter, state, !this.isRelational(expr.receiver, state), hostTable);
         }
         if (isGroupKeyRef(expr)) fail('KEY is only meaningful inside a grouped query, which runs as SQL');
         if (isIndexRef(expr)) {
@@ -894,13 +984,13 @@ export class MinabInterpreter {
         return value;
     }
 
-    private async filterArray(rows: MinabValue[], filter: Expression, state: State, indexed = true): Promise<MinabValue[]> {
+    private async filterArray(rows: MinabValue[], filter: Expression, state: State, indexed = true, table?: string): Promise<MinabValue[]> {
         const kept: MinabValue[] = [];
         for (let i = 0; i < rows.length; i++) {
             const row = rows[i];
             const frame: Frame = {
                 record: row as Row,
-                table: undefined,
+                table,
                 variables: new Map(),
                 types: new Map(),
                 index: indexed ? i : undefined
@@ -1209,7 +1299,7 @@ export class MinabInterpreter {
         const value = await this.expression(iterable, state);
         // The users of a set, each with its record. They have no position (`.$index`), like the rows of a table.
         if (value instanceof UserGroupValue) return { source: await state.context.runtime!.users(value.set), table: USER_TABLE, relational: true };
-        return { source: value, relational: false };
+        return { source: value, table: this.isHostList(iterable) ? this.staticTable(iterable, state) : undefined, relational: false };
     }
 
     /** A loop bound or step: a whole number. */
@@ -1612,6 +1702,20 @@ export class MinabInterpreter {
         return likeMatch(text, pat);
     }
 
+    /** `.member` of a value. Over a list that the host holds, the member of each record (`items.amount`). */
+    private readMember(receiver: MinabValue, member: string, receiverExpr: Expression, state: State): MinabValue {
+        if (!Array.isArray(receiver) || !this.isHostList(receiverExpr)) return this.readField(receiver, member);
+        const table = this.staticTable(receiverExpr, state);
+        const column = table ? this.schema.getColumn(table, member) : undefined;
+        if (column && column.type.kind !== 'scalar' && !isDirectoryTable(column.type.table) && !this.schema.isInputTable(column.type.table)) {
+            fail(
+                `"${member}" is a link of a record in a list that the host holds in memory, and such a link is not followed. Loop over the list and read it on each record.`
+            );
+        }
+        const values = receiver.map(row => this.readField(row, member));
+        return column?.type.kind === 'collection' && !isDirectoryTable(column.type.table) ? values.flat() : values;
+    }
+
     /** Traversal through a `null` propagates `null` unconditionally (spec §7.7 rule 1) — no error, no opt-in operator. */
     private readField(receiver: MinabValue, field: string): MinabValue {
         if (receiver === null || receiver === undefined) return null;
@@ -1740,8 +1844,29 @@ export class MinabInterpreter {
             resolveNamedRecord: (name: string) => {
                 const result = guard(() => this.namedRecord(state, name));
                 return result.found ? { found: true, record: result.value } : result;
+            },
+            resolveHostRecord: (expr: Expression) => {
+                const result = guard(() => this.hostRecordOf(expr, state));
+                return result.found ? { found: true, record: result.value } : result;
             }
         };
+    }
+
+    /**
+     * The record of a real table that a host input holds at `expr` (`request`, or `request.order` inside an object), with the
+     * keys of its links, so a read through one of its links is a keyed lookup, as for `.` in a rule on that table.
+     */
+    private hostRecordOf(expr: Expression, state: State): OuterRecord {
+        let root: Expression = expr;
+        while (isMemberAccess(root)) root = root.receiver;
+        if (!isNameRef(root) || state.frameOf(root.name) || !this.schema.getHostInput(root.name)) fail('not a record of a host input');
+        const table = this.staticTable(expr, state);
+        if (!table || this.schema.isInputTable(table) || !this.schema.getTable(table)) fail('not a record of a table of the schema');
+        const value = this.outerValue(expr, state, 0);
+        if (value === null || value === undefined || typeof value !== 'object' || Array.isArray(value)) fail('the host gave no record here');
+        const record = value as Row;
+        const primaryKey = this.schema.getTable(table)!.primaryKey;
+        return { table, key: primaryKey ? this.readField(record, primaryKey) : null, held: column => record[column] };
     }
 
     /** The row that a local name holds: a loop variable over the rows of a table. */
@@ -1789,7 +1914,7 @@ export class MinabInterpreter {
                 : isCurrentRecord(receiver) && !receiver.field
                   ? (state.frame(-depth)?.record ?? null)
                   : this.outerValue(receiver, state, depth);
-            return this.readField(base, expr.member);
+            return this.readMember(base, expr.member, receiver, state);
         }
         if (isFieldValue(expr)) {
             if (state.context.fieldValue === undefined) fail('"$" was used but the host supplied no field value');

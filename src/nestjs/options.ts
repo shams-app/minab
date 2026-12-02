@@ -75,6 +75,7 @@ export interface MinabModuleOptions {
     /** The schema for one request (per tenant or application). It is called for each request. Its runtime is cached by `version` and content. */
     schemaLoader(context: MinabContext): VersionedSchema | Promise<VersionedSchema>;
     functions?: HostFunctionDeclaration[];
+    /** Typed host inputs (D27). Also a record of a table (`'#Order'`), a list of records (`'#Order[]'`) and objects inside objects (WFC.4). */
     inputs?: Record<string, HostInputType>;
     limits?: Partial<Limits>;
     /** The rule context of programs that have none of their own. */

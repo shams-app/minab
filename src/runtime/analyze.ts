@@ -29,6 +29,7 @@ import {
     isParentRecord,
     isQuery,
     isSpecialUserRef,
+    isStringLiteral,
     isSubquery,
     isTableRef,
     isTupleAccess,
@@ -64,6 +65,19 @@ interface Scope {
     names: Map<string, string | undefined>;
     /** A function body does not see the caller's local names. */
     barrier?: boolean;
+    /** `.` is a row of this list that a host input holds (`items[...]`): its fields are reads of the host input. */
+    rows?: HostChain;
+}
+
+/** A chain that starts at a host input (`request.customer.name`, `items[.amount > 1].id`): where it is, and what it holds. */
+interface HostChain {
+    /** The name and the keys down to here. */
+    path: string[];
+    /** A key that is not written in the program was read (`steps[.key]`): the path ends in `*`. */
+    star: boolean;
+    kind: 'record' | 'list' | 'json' | 'other';
+    /** The table of a record, or of the rows of a list. */
+    table?: string;
 }
 
 function lookup(scope: Scope | undefined, name: string): { found: boolean; table?: string } {
@@ -79,6 +93,10 @@ class Analyzer {
     readonly recordFields = new Set<string>();
     readonly foreignKeys = new Set<string>();
     readonly inputs = new Set<string>();
+    /** WFC.4: the dotted paths read from host inputs, as written (`request.customer.name`), `*` for a key that is not written. */
+    readonly inputReads = new Set<string>();
+    /** The inner parts of a chain that was counted as one read at its outer end. */
+    private readonly chainParts = new WeakSet<AstNode>();
     readonly hostFunctions = new Set<string>();
     readonly userFunctions = new Set<string>();
     /** Flows WFC.1: the stored functions called, directly or through other stored functions, with their versions. */
@@ -117,8 +135,8 @@ class Analyzer {
         return found;
     }
 
-    /** A relation column reads another table: the program needs data. */
-    private relation(table: string | undefined, field: string): string | undefined {
+    /** A relation column reads another table: the program needs data. `host`: the record comes from a host input, not from `.`. */
+    private relation(table: string | undefined, field: string, host = false): string | undefined {
         if (!table) return undefined;
         const column = this.schema.getColumn(table, field);
         if (!column || column.type.kind === 'scalar') return undefined;
@@ -127,8 +145,11 @@ class Analyzer {
             this.directory();
             return undefined;
         }
+        // A field of a host object holds what the host gave: it reads no table, so it needs no data (WFC.4).
+        if (this.schema.isInputTable(table)) return column.type.table;
         this.needsData = true;
-        if (column.type.kind === 'ref' && column.type.foreignKey) this.foreignKeys.add(column.type.foreignKey);
+        // A host input is not a field of `.`: its links add no foreign key to what a change of the record can touch.
+        if (!host && column.type.kind === 'ref' && column.type.foreignKey) this.foreignKeys.add(column.type.foreignKey);
         return this.table(column.type.table);
     }
 
@@ -153,7 +174,70 @@ class Analyzer {
             this.recordFields.add(field);
             if (!scope.table) this.needsData = true;
         }
-        this.relation(scope.table, field);
+        this.relation(scope.table, field, scope.rows !== undefined);
+    }
+
+    /** What a host input is, as the start of a chain. */
+    private hostStart(name: string): HostChain | undefined {
+        const type = this.schema.getHostInput(name);
+        if (!type) return undefined;
+        if (type.kind === 'record') return { path: [name], star: false, kind: 'record', table: type.table };
+        if (type.kind === 'collection') return { path: [name], star: false, kind: 'list', table: type.table };
+        return { path: [name], star: false, kind: type.kind === 'scalar' && type.base === 'JSON' && !type.array ? 'json' : 'other' };
+    }
+
+    /** One `.member` step of a chain. */
+    private hostMember(base: HostChain, member: string): HostChain {
+        if (base.star) return base;
+        const path = [...base.path, member];
+        if (base.kind === 'json') return { path, star: false, kind: 'json' };
+        const column = base.table ? this.schema.getColumn(base.table, member) : undefined;
+        if (!column) return { path, star: false, kind: 'other' };
+        if (column.type.kind === 'scalar') {
+            const type = column.type.type;
+            return { path, star: false, kind: type.base === 'JSON' && !type.array ? 'json' : 'other' };
+        }
+        if (isDirectoryTable(column.type.table)) return { path, star: false, kind: 'other' };
+        return { path, star: false, kind: column.type.kind === 'ref' ? 'record' : 'list', table: column.type.table };
+    }
+
+    /** The chain a node continues, when it starts at a host input (or at a row of a host list), else `undefined`. */
+    private hostChain(node: AstNode, scope: Scope): HostChain | undefined {
+        if (isNameRef(node)) return lookup(scope, node.name).found ? undefined : this.hostStart(node.name);
+        if (isCurrentRecord(node)) {
+            const rows = scope.rows;
+            if (!rows) return undefined;
+            const row: HostChain = { ...rows, kind: 'record' };
+            return node.field ? this.hostMember(row, node.field) : row;
+        }
+        if (isMemberAccess(node)) {
+            const base = this.hostChain(node.receiver, scope);
+            return base && this.hostMember(base, node.member);
+        }
+        if (isFilterAccess(node)) {
+            const base = this.hostChain(node.receiver, scope);
+            if (!base || base.kind === 'list') return base;
+            // `value["key"]` reads a key that is written; any other bracket on a value that is not a list reads a key that is not.
+            return isStringLiteral(node.filter) ? this.hostMember(base, node.filter.value) : { ...base, star: true };
+        }
+        if (isTupleAccess(node)) {
+            const base = this.hostChain(node.receiver, scope);
+            return base?.kind === 'list' ? { ...base, kind: 'record' } : base;
+        }
+        return undefined;
+    }
+
+    /** A chain that starts at a host input is one read, counted where it ends. */
+    private readChain(node: AstNode, scope: Scope): void {
+        if (this.chainParts.has(node)) return;
+        const chain = this.hostChain(node, scope);
+        if (!chain) return;
+        this.inputReads.add(chain.path.join('.') + (chain.star ? '.*' : ''));
+        let part: AstNode | undefined = node;
+        while (part && (isMemberAccess(part) || isFilterAccess(part) || isTupleAccess(part))) {
+            part = part.receiver;
+            this.chainParts.add(part);
+        }
     }
 
     /** The table a receiver's rows come from, when it can be told from the tree. */
@@ -165,7 +249,12 @@ class Analyzer {
         }
         if (isParentRecord(expr)) return scope.outer?.table;
         if (isNamedScope(expr) || isTableRef(expr)) return this.schema.getTable(expr.name)?.name ?? expr.name;
-        if (isNameRef(expr)) return lookup(scope, expr.name).table;
+        if (isNameRef(expr)) {
+            const local = lookup(scope, expr.name);
+            if (local.found) return local.table;
+            const input = this.schema.getHostInput(expr.name);
+            return input?.kind === 'record' || input?.kind === 'collection' ? input.table : undefined;
+        }
         if (isFilterAccess(expr)) return this.tableOf(expr.receiver, scope);
         if (isMemberAccess(expr)) {
             const table = this.tableOf(expr.receiver, scope);
@@ -202,6 +291,7 @@ class Analyzer {
     }
 
     private visit(node: AstNode, scope: Scope): void {
+        if (isNameRef(node) || isMemberAccess(node) || isFilterAccess(node) || isTupleAccess(node) || isCurrentRecord(node)) this.readChain(node, scope);
         if (isCurrentRecord(node)) {
             if (node.field) this.field(scope, node.field);
             else if (scope.record) this.readsWholeRecord = true;
@@ -237,7 +327,10 @@ class Analyzer {
         }
         if (isJsonProperty(node)) {
             if (node.value) this.visit(node.value, scope);
-            else if (!lookup(scope, node.key).found) this.inputs.add(node.key);
+            else if (!lookup(scope, node.key).found) {
+                this.inputs.add(node.key);
+                this.inputReads.add(node.key);
+            }
             return;
         }
         if (isMemberAccess(node)) {
@@ -246,13 +339,20 @@ class Analyzer {
             else if (isParentRecord(receiver)) this.field(scope.outer, node.member);
             else {
                 this.visit(receiver, scope);
-                this.relation(this.tableOf(receiver, scope), node.member);
+                this.relation(this.tableOf(receiver, scope), node.member, this.hostChain(receiver, scope) !== undefined);
             }
             return;
         }
         if (isFilterAccess(node)) {
             this.visit(node.receiver, scope);
-            const row: Scope = { table: this.tableOf(node.receiver, scope), record: false, outer: scope, names: new Map() };
+            const chain = this.hostChain(node.receiver, scope);
+            const row: Scope = {
+                table: this.tableOf(node.receiver, scope),
+                record: false,
+                outer: scope,
+                names: new Map(),
+                rows: chain?.kind === 'list' ? chain : undefined
+            };
             this.visit(node.filter, row);
             return;
         }
@@ -401,6 +501,7 @@ export function conservativeAnalysis(): ProgramAnalysis {
         readsWholeRecord: true,
         readsFieldValue: true,
         inputs: [],
+        inputReads: [],
         hostFunctions: [],
         userFunctions: [],
         storedFunctions: [],
@@ -427,6 +528,7 @@ export function analyzeProgram(model: Model, schema: SchemaProvider, recordTable
             readsWholeRecord: analyzer.readsWholeRecord,
             readsFieldValue: analyzer.readsFieldValue,
             inputs: sorted(analyzer.inputs),
+            inputReads: sorted(analyzer.inputReads),
             hostFunctions: sorted(analyzer.hostFunctions),
             userFunctions: sorted(analyzer.userFunctions),
             storedFunctions: [...analyzer.storedFunctions]

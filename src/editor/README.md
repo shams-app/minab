@@ -29,7 +29,7 @@ No Node, no DOM, no LSP types and no Monaco types. Lines and columns are
 
 - Every function takes an `EditorDocument` and an offset. None changes the document.
 - Types come from the type checker (`inferType`), so the editor and the checker cannot disagree.
-- Host inputs and host functions come from `services.schema` (`hostInputs()`, `hostFunctions()`).
+- Host inputs and host functions come from `services.schema` (`hostInputs()`, `hostFunctions()`). A record of a table, a list of records and an object inside an object (WFC.4) list their columns and fields after the dot, from the same types.
 - A name that is not a plain word is inserted in backticks (spec §2.4).
 - A new built-in needs an entry in `builtin-docs.ts`.
 - A rename refuses, with a message, a name that breaks D10 or D11, a duplicate in one scope, and a name that would change what another name means. It checks the last one by parsing the result. A name that needs backticks is written with them (spec §2.4).
