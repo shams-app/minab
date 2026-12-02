@@ -54,6 +54,8 @@ old worker fail by timeout, not by a wrong answer: keep both sides from the same
 - Values use the encoding of `src/runtime/wire.ts`: a decimal is a string, a date is a string. Record fields,
   host inputs, `$` and host function arguments and results are encoded by their declared types. Rows from the
   data port, query parameters and a list of records have no known type: `Big` and `Date` cross as strings.
+  A host input that is a record of a table, a list of records, an object with objects inside or a user (WFC.4) is encoded by
+  its declaration: the scalar columns of a table by their types, a link as the host gave it, a user as its id text.
 - A port can live in the worker. If the main thread gives a port for a run, it is used. If not, the
   worker's own port is used.
 

@@ -714,6 +714,20 @@ SELECT .id
 
 The first one runs in the browser (it reads only the record). In the second one the body is copied into the SQL. A stored function is pure: its body may not read a table, the record, the clock or a host input.
 
+### Host inputs that follow the schema
+
+*Spec §8.7.* A host may declare an input as a record of a table (`#Order`), a list of records (`#Order[]`), or an object with objects inside it. Here the host declared `request` as `#Order`, `items` as `#Order[]`, and `steps` as `{ managerApproval: { approver: 'USER', comment: 'TEXT?' } }`. The program reads them like the record of a rule, and a typo is found when it is saved:
+
+```
+request.amount > 1000000 AND steps.managerApproval.approver.role == "manager"
+```
+
+```
+COUNT(items[.amount > 100]) > 1 AND request.customer.name != "Ada"
+```
+
+`request.customer.name` follows the link of `Order` with one keyed lookup, so this program needs the server. The first one reads only `request.amount` and the directory. `request.ammount` is the error `scope.unknownColumn`. The host can ask which parts a program reads: `analysis.inputReads` is `['items', 'items.amount', 'request.customer.name']` for the second one.
+
 ---
 
 ## 16. Names in any language, and quoted names

@@ -57,8 +57,9 @@ export interface MinabOptions {
     functions?: HostFunctionDeclaration[];
     /**
      * Typed read-only names the host gives to each run (D27), for example
-     * `{ currentUser: { id: 'TEXT', roles: 'TEXT[]' }, url: 'JSON' }`. The values come with
-     * each run (`RunInputs.hostInputs`).
+     * `{ currentUser: { id: 'TEXT', roles: 'TEXT[]' }, url: 'JSON' }`. A record of a table of the schema is `'#Order'`
+     * (`'#Order?'` may be null), a list of such records is `'#Order[]'`, and a field of an object may be another object,
+     * one of these, or `USER`, `USER?`, `USER[]` (flows WFC.4). The values come with each run (`RunInputs.hostInputs`).
      */
     inputs?: Record<string, HostInputType>;
     /**
@@ -276,6 +277,14 @@ export interface ProgramAnalysis {
     readsFieldValue: boolean;
     /** Names the host must give: names that are not a local variable, parameter, alias or loop variable. */
     inputs: string[];
+    /**
+     * The parts of host inputs the program reads, as sorted, distinct dotted paths written as in the program:
+     * `request.amount`, `request.customer.name`, `steps.managerApproval.comment`. The fields a filter reads of the rows of a
+     * list count under the list (`items.amount`), a list used whole is its name (`items`), and a key that the program does not
+     * write (`steps[.key]`) ends the path in `*` (`steps.*`), so a host never misses a read. A path inside a function of the
+     * program counts for the program. `inputs` stays the names only.
+     */
+    inputReads: string[];
     /** Called names that are not built-ins and not declared in the program. */
     hostFunctions: string[];
     /** Functions declared in the program and called (also through other functions). */

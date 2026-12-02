@@ -188,6 +188,8 @@ const NO_RECORD_TABLE = 'needs a record table with relations (doctor, customers)
 
 const STORED_VAT = 'fn vatOf(amount: DECIMAL, rate: INTEGER): DECIMAL { ROUND(amount * rate / 100, 0) }';
 const STORED_NAMES = 'uses the stored function vatOf on an Invoice table the fixture does not have (test/stored-functions.test.ts runs these programs)';
+const SCHEMA_INPUTS =
+    'uses the host inputs request (#Order), items (#Order[]) and steps (an object), which the host declares at createMinab (WFC.4: test/host-inputs-schema.test.ts checks and runs them)';
 const HOST_NAMES = 'uses a host input and a host function, which the host declares at createMinab (R3 tests them in test/ports.test.ts)';
 const DIRECTORY_NAMES =
     'uses host functions of the directory and attributes with a scope, which the host declares (test/users-types.test.ts checks them with a directory)';
@@ -261,6 +263,9 @@ const CHECK: Record<string, CheckSetup> = {
     // Flows WFC.1: a stored function is a `fn` the host gives; a stub with the same body stands in for it.
     'showcase §15 #3': { prelude: () => STORED_VAT },
     'showcase §15 #4': { context: 'none', prelude: () => STORED_VAT },
+    // Flows WFC.4: inputs that follow the schema. test/host-inputs-schema.test.ts checks and runs these two programs.
+    'showcase §15 #5': { parseOnly: SCHEMA_INPUTS },
+    'showcase §15 #6': { parseOnly: SCHEMA_INPUTS },
     'spec §8.8 #1': { parseOnly: STORED_NAMES },
     'spec §8.8 #2': { parseOnly: STORED_NAMES },
     'spec §7.8 #1': { context: 'users' },

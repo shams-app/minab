@@ -16,7 +16,7 @@
  * Nothing here may touch Node or the DOM.
  */
 
-import { parseTypeWord, type HostFunctionDeclaration, type HostInputType } from '../language/host-declarations.js';
+import { parseTableWord, parseTypeWord, type HostFunctionDeclaration, type HostInputType } from '../language/host-declarations.js';
 import type { CompletionResult, EditorHints, HoverResult, PinnedUser, SignatureHelpResult } from '../editor/types.js';
 import type { MinabRuleContext, MinabSchema } from '../language/schema.js';
 import type { StoredFunctionDeclaration } from '../language/stored-functions.js';
@@ -185,17 +185,64 @@ export function encodeLoose(value: unknown, path = ''): Json {
     throw badValue(path);
 }
 
-/** The wire type of a host input declaration: a type word, or a record of type words. */
+/**
+ * The wire type of a host input declaration: a type word, or a record of type words (objects inside objects too).
+ * A declaration with a record of a table (`#Order`), a list of them, or a user in it has no single wire type: it is
+ * encoded by `encodeHostInput`, which needs the schema.
+ */
 export function hostInputWireType(declaration: HostInputType): WireType | undefined {
     if (typeof declaration === 'string') return parseTypeWord(declaration);
     const fields: Record<string, WireType> = {};
     for (const [name, word] of Object.entries(declaration)) {
-        const type = parseTypeWord(word);
+        const type = hostInputWireType(word);
         if (!type) return undefined;
         fields[name] = type;
     }
     return { kind: 'record', fields };
 }
+
+const isPlain = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * One value of a host input, in its wire form or back (flows WFC.4). The declaration says how: a scalar word by its type;
+ * a record of a table like the record under validation (its scalar columns by their types, the other keys loosely, as
+ * the host gives them); a list of them; an object field by field (a key that is not declared is an error, as for a flat
+ * object); a user by its id text.
+ */
+function hostInputValue(value: unknown, declaration: HostInputType, schema: MinabSchema, path: string, toWire: boolean): unknown {
+    // A type word, or an object of type words: one wire type, exactly as before.
+    const wireType = hostInputWireType(declaration);
+    if (wireType) return toWire ? encodeBy(value, wireType) : decodeBy(value, wireType);
+    if (value === null || value === undefined) return null;
+    if (typeof declaration !== 'string') {
+        if (!isPlain(value)) throw badValue(path);
+        const out: Record<string, unknown> = {};
+        for (const [key, item] of Object.entries(value)) {
+            if (!Object.hasOwn(declaration, key)) throw badValue(path === '' ? key : `${path}.${key}`);
+            if (item !== undefined) out[key] = hostInputValue(item, declaration[key], schema, path === '' ? key : `${path}.${key}`, toWire);
+        }
+        return out;
+    }
+    const table = parseTableWord(declaration);
+    if (table) {
+        const types = recordFieldTypes(schema, table.table);
+        const one = (item: unknown, at: string): unknown => {
+            if (item === null || item === undefined) return null;
+            if (!isPlain(item)) throw badValue(at);
+            return toWire ? encodeFields(item, types) : decodeFields(item as Record<string, Json>, types);
+        };
+        if (!table.list) return one(value, path);
+        if (!Array.isArray(value)) throw badValue(path);
+        return value.map((item, i) => one(item, `${path}[${i}]`));
+    }
+    // A user crosses as its id text (a list of users as a list of id texts).
+    return toWire ? encodeLoose(value, path) : value;
+}
+
+export const encodeHostInput = (value: unknown, declaration: HostInputType, schema: MinabSchema): Json =>
+    hostInputValue(value, declaration, schema, '', true) as Json;
+export const decodeHostInput = (json: unknown, declaration: HostInputType, schema: MinabSchema): unknown =>
+    hostInputValue(json, declaration, schema, '', false);
 
 /** The scalar columns of a table, as wire types. A relation column has no entry. */
 export function recordFieldTypes(schema: MinabSchema, table: string | undefined): Record<string, WireType> {
@@ -250,12 +297,12 @@ export function encodeInputs(
     if (inputs.record !== undefined) out.record = encodeFields(inputs.record, recordFieldTypes(types.schema, types.ruleContext.recordTable));
     if (inputs.fieldValue !== undefined) out.fieldValue = encodeBy(inputs.fieldValue, types.ruleContext.fieldType);
     if (inputs.hostInputs !== undefined) {
-        const declared: Record<string, WireType> = {};
-        for (const [name, declaration] of Object.entries(types.inputs ?? {})) {
-            const type = hostInputWireType(declaration);
-            if (type) declared[name] = type;
+        const given: Record<string, Json> = {};
+        for (const [name, item] of Object.entries(inputs.hostInputs)) {
+            if (item === undefined) continue;
+            given[name] = Object.hasOwn(types.inputs ?? {}, name) ? encodeHostInput(item, types.inputs![name], types.schema) : encodeLoose(item);
         }
-        out.hostInputs = encodeFields(inputs.hostInputs, declared);
+        out.hostInputs = given;
     }
     return out;
 }
@@ -274,12 +321,11 @@ export function decodeInputs(
     if (wire.record !== undefined) out.record = decodeFields(wire.record, recordFieldTypes(types.schema, types.ruleContext.recordTable));
     if (wire.fieldValue !== undefined) out.fieldValue = decodeBy(wire.fieldValue, types.ruleContext.fieldType);
     if (wire.hostInputs !== undefined) {
-        const declared: Record<string, WireType> = {};
-        for (const [name, declaration] of Object.entries(types.inputs ?? {})) {
-            const type = hostInputWireType(declaration);
-            if (type) declared[name] = type;
+        const given: Record<string, unknown> = {};
+        for (const [name, item] of Object.entries(wire.hostInputs)) {
+            given[name] = Object.hasOwn(types.inputs ?? {}, name) ? decodeHostInput(item, types.inputs![name], types.schema) : item;
         }
-        out.hostInputs = decodeFields(wire.hostInputs, declared);
+        out.hostInputs = given;
     }
     return out;
 }

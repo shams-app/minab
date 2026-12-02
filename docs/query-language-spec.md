@@ -1034,7 +1034,7 @@ A function whose tail is a plain `Expression` (not a `Query`) is unaffected by t
 
 A program can use names that **the host** gives it. The host declares them once, with types, when it creates the runtime (`createMinab`). Minab source never declares them.
 
-- **A host input** is a typed, read-only name, such as `currentUser` or `url`. Its type is a scalar, an array, or a record of typed fields (no relations). A program reads it by its bare name, and the host gives the value for each run. A declared input with no value is a run error (`eval.missingInput`).
+- **A host input** is a typed, read-only name, such as `currentUser` or `url`. Its type is a scalar, an array, a record of typed fields, a record of a table of the schema, or a list of such records (see "Host inputs that follow the schema" below). A program reads it by its bare name, and the host gives the value for each run. A declared input with no value is a run error (`eval.missingInput`).
 - **A host function** is a typed function that the host implements, such as `fxRate(from: TEXT, to: TEXT): DECIMAL`. A program calls it like any other function: `fxRate("EUR", .currency)`. It runs in the interpreter only. The SQL compiler never turns a call to it into SQL (`compile.hostFunctionInSql`). The host may mark a function `local` when it is safe to run in a browser. A program that uses a function that is not `local` needs the server.
 
 ```
@@ -1054,7 +1054,20 @@ let currentUser: TEXT = "x";      // error: "currentUser" is a host input
 - **The directory**: the columns of the two record types `USER` and `GROUP` (`directory.user` and `directory.group` of the schema). Without a list the fixed columns are used: `id`, `name`, `email`, `phone`, `language`, `timeZone`, `role`, `kind`, `joinedAt` for a `USER`, and `id`, `name`, `tags`, `kind`, `members` for a `GROUP`. A column that holds a user is a `ref` to `USER`, and a column that holds a set of users is a `collection` of `USER`. The two types have no table name, so a program cannot reach them with `#Table` or `FROM`.
 - **Host functions with these types.** A host function may take and return `USER`, `USER?`, `USER[]`, `USERGROUP`, `GROUP`, `GROUP?` and `GROUP[]`, for example `findUser(key: TEXT): USER`, `single(set: USERGROUP): USER` or `groupsOf(u: USER): GROUP[]`. Minab's core adds none of them as built-ins. `USERGROUP` is never `null`, so `USERGROUP?` is refused when the host declares the function.
 
-A host input stays a scalar, an array or a record of scalars: it cannot be a `USER`. Use a special user instead.
+A host input is never a `USER` by itself: use a special user. A **field of an object** input may be a user (below).
+
+**Host inputs that follow the schema.** A host declares an input with one of these forms. A program writes nothing new: it reads each of them with `.name`, as it reads any record.
+
+- **A record of a table**: the string `#Order` (the table's name after `#`; `#Order?` may be `null`). A program reads `request.amount`, `request.customer.name` and `request.approver.email` as it reads `.` in a rule on `Order`: the columns, links and users of the schema, with the same types and the same diagnostics (`scope.unknownColumn` for a column the table does not have). A read of a column is local. A read through a link is a keyed lookup through the data port, as for `.`, so the program needs the server. The host gives the value as the record of that table, with the key of each link (`customerKey`) as it does for `.`. A table that is not in the schema is a declaration error.
+- **A list of records**: `#Order[]`. A program reads it like a collection: `COUNT(items)`, `SUM(items.amount)`, `items[.amount > 100]`, `"paid" IN items.status`, `loop o in items { ... }`. The list is held **in memory**: it is never SQL and never reads the table `Order`, and the SQL compiler refuses a program that uses it. A link of the records of a list is followed only inside the filter or the loop that reads it (`items[.customer.name == "Ada"]`); `items.customer` is a run error, not a quiet `null`.
+- **Objects inside objects**: a field of an object input may be another object, `#Order`, or `#Order[]`, for example `{ steps: { managerApproval: { approver: 'USER', comment: 'TEXT?' } } }`. The input object is level 1, and objects may sit inside each other up to **4 levels**, else the host's declaration is an error. Use `JSON` for data that has no fixed shape. A flat object of scalar words declares, types and runs as before.
+- **Users in a host input**: a field of an object may be `USER`, `USER?` or `USER[]`. The columns of such a value are the directory's (`steps.managerApproval.approver.email`), and a program that reads one needs the directory port. `USER[]` is a set of users, like a column that holds users. A user is never a top-level input.
+
+A name that is a keyword of the language (`by`, `from`, `loop`) is a fine field name, but a program writes it in backticks (``steps.managerApproval.`by`.role``, §2.4).
+
+The host gives a value for the whole declaration. A missing part of it (an object, a record that is not `?`, a list, a user that is not `USER?`) is the run error `eval.missingInput`, and its `path` param says which part (`steps.managerApproval`). A missing scalar field reads as `null`, as before.
+
+**The parts of an input a program reads.** `analysis.inputs` names the host inputs. `analysis.inputReads` lists the **dotted paths** the program reads from them, sorted, with no repeat: `request.amount`, `request.customer.name`, `steps.managerApproval.comment`. A list used whole is its name (`items`), the fields a filter reads of its rows count under it (`items.amount`), and a key that the program does not write (`steps[key]` on a `JSON` input) ends the path in `*` (`steps.*`), so a host never misses a read. A path in an argument to a function, or in a function of the program, counts for the program.
 
 ### 8.8 Stored functions
 

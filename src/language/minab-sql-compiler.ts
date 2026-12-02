@@ -145,6 +145,11 @@ export interface OuterResolver {
     /** The row a local name holds (a loop variable over a table). Only a path assignment asks (X6). */
     resolveNamedRecord?(name: string): { found: true; record: OuterRecord } | { found: false; reason: string };
     /**
+     * The record of a real table that a host input holds at this expression (`request`, or `request.order` inside an object),
+     * so a read through one of its links follows the key it holds, as for `.` (flows WFC.4). Not found for any other expression.
+     */
+    resolveHostRecord?(expr: Expression): { found: true; record: OuterRecord } | { found: false; reason: string };
+    /**
      * A part that is a user or a set of users and does not read the row (MN.4, P11), already listed through the directory
      * port: a user id (`null` for a missing `USER?`) or the ids of a set. `undefined` means this part is not one of them.
      */
@@ -1609,14 +1614,14 @@ export class MinabSqlCompiler {
                 const named = ctx.outer.resolveNamedRecord(expr.name);
                 if (named.found) return this.heldRow(named.record, ctx);
             }
-            return undefined;
+            return this.hostRow(expr, ctx);
         }
         // `KEY.<name>` over several keys, when that key is a row (a relation).
         const named = this.namedKey(expr, scopes);
         if (named) return this.rowRef(named.expression, ctx, scopes);
         if (isMemberAccess(expr)) {
             const receiver = this.rowRef(expr.receiver, ctx, scopes);
-            if (!receiver) return undefined;
+            if (!receiver) return this.hostRow(expr, ctx);
             return this.follow(receiver, expr.member, ctx);
         }
         if (isGroupKeyRef(expr)) {
@@ -1628,6 +1633,12 @@ export class MinabSqlCompiler {
             return this.rowRef(keys[0].expression, ctx, scopes);
         }
         return undefined;
+    }
+
+    /** The record of a real table that a host input holds here (`request`, `request.order`), or `undefined` for any other expression. */
+    private hostRow(expr: Expression, ctx: Ctx): RowRef | undefined {
+        const host = ctx.outer.resolveHostRecord?.(expr);
+        return host?.found ? this.heldRow(host.record, ctx) : undefined;
     }
 
     /**

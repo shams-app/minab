@@ -24,7 +24,7 @@ import {
 } from './minab-types.js';
 import { Big, normalizeIn, NumberError } from './values.js';
 import { GroupValue, UserGroupValue, UserValue } from './directory-values.js';
-import type { MinabColumnSchema, MinabSchema, MinabTableSchema } from './schema.js';
+import type { ColumnType, MinabColumnSchema, MinabSchema, MinabTableSchema } from './schema.js';
 
 /** A typed host function. A program calls it by name. It runs in the interpreter, never in SQL. */
 export interface HostFunctionDeclaration {
@@ -44,8 +44,18 @@ export interface HostFunctionDeclaration {
     description?: string;
 }
 
-/** A type word (`TEXT`, `TEXT?`, `TEXT[]`), or an object of typed fields (`{ id: 'TEXT', roles: 'TEXT[]' }`). */
-export type HostInputType = string | { [field: string]: string };
+/**
+ * What a host declares for one input (D27, flows WFC.4):
+ * - a type word: `TEXT`, `TEXT?`, `TEXT[]` ...;
+ * - a record of a table of the schema: `#Order`, or `#Order?` when it may be null;
+ * - a list of such records: `#Order[]` (held in memory, never read from the table);
+ * - an object of typed fields (`{ id: 'TEXT', roles: 'TEXT[]' }`). A field may be any of these, also another object, up to
+ *   `MAX_INPUT_LEVELS` levels, and a field of an object may also be `USER`, `USER?` or `USER[]` (a top-level input never is).
+ */
+export type HostInputType = string | { [field: string]: HostInputType };
+
+/** How many objects can sit inside each other in one host input: `{ a: { b: { c: { d: 'TEXT' } } } }` is 4. */
+export const MAX_INPUT_LEVELS = 4;
 
 /** The host functions and host inputs a host declares to the checker. */
 export interface HostDeclarations {
@@ -64,9 +74,16 @@ export interface ResolvedHostFunction {
 
 export interface ResolvedHost {
     functions: ReadonlyMap<string, ResolvedHostFunction>;
-    /** A scalar or array input has a scalar type. A record input has a `record` type over a table in `inputTables`. */
+    /**
+     * A scalar or array input has a scalar type. An object input has a `record` type over a table in `inputTables`.
+     * `#Order` is a `record` over the real table `Order`, and `#Order[]` a `collection` of it.
+     */
     inputs: ReadonlyMap<string, MinabType>;
-    /** One made-up table for each record input. Its name starts with `@`, so no program can name it. */
+    /**
+     * One made-up table for each object (`@request`, and `@request.customer` for an object inside it). Its name starts
+     * with `@`, so no program can name it. A column of such a table that is a `ref` or a `collection` is a value the host
+     * holds in memory (an object, a record or a list), never a relation to read from SQL.
+     */
     inputTables: ReadonlyMap<string, MinabTableSchema>;
     /** Names the declarations for the service cache. */
     key: string;
@@ -194,26 +211,105 @@ export function resolveHostDeclarations(declarations: HostDeclarations | undefin
     for (const [name, type] of Object.entries(declarations.inputs ?? {})) {
         checkName(name, 'input', schema);
         if (functions.has(name)) throw new HostDeclarationError(`"${name}" is declared as a host function and as a host input. Use two names.`);
-        if (typeof type === 'string') {
-            inputs.set(name, typeWord(type, `host input "${name}"`));
-            continue;
-        }
-        const fields = Object.entries(type);
-        if (fields.length === 0) throw new HostDeclarationError(`host input "${name}": a record needs at least one field.`);
-        const columns: MinabColumnSchema[] = fields.map(([field, word]) => ({
-            name: field,
-            type: { kind: 'scalar', type: typeWord(word, `host input "${name}", field "${field}"`) }
-        }));
-        const table = `@${name}`;
-        inputTables.set(table, { name: table, columns });
-        inputs.set(name, { kind: 'record', table });
+        inputs.set(name, declareInput(name, type, schema, inputTables));
     }
 
-    const key = JSON.stringify([
+    const parts: unknown[] = [
         [...functions.values()].map(f => [f.name, f.params.map(p => [p.name, p.type]), f.returns, f.local, f.title, f.description]),
         [...inputs].map(([name, type]) => [name, type, inputTables.get(type.kind === 'record' ? type.table : '')?.columns])
-    ]);
+    ];
+    // The made-up tables of objects inside objects are part of the shape too. A flat object has none, so its key stays as it was.
+    const nested = [...inputTables].filter(([table]) => table.includes('.')).map(([table, value]) => [table, value.columns]);
+    if (nested.length > 0) parts.push(nested);
+    const key = JSON.stringify(parts);
     return { functions, inputs, inputTables, key };
+}
+
+/** `#Order`, `#Order?` or `#Order[]`: the table name and what follows it. `undefined` when the word does not start with `#`. */
+export function parseTableWord(word: string): { table: string; nullable: boolean; list: boolean } | undefined {
+    const match = /^#(.+?)(\?|\[\])?$/s.exec(word);
+    return match ? { table: match[1], nullable: match[2] === '?', list: match[2] === '[]' } : undefined;
+}
+
+const USER_FIELD_WORDS: ReadonlySet<string> = new Set(['USER', 'USER?', 'USER[]']);
+
+/** One top-level input: a scalar word, `#Table` forms, or an object. A user is never a top-level input. */
+function declareInput(name: string, type: HostInputType, schema: MinabSchema, inputTables: Map<string, MinabTableSchema>): MinabType {
+    const where = `host input "${name}"`;
+    if (typeof type === 'string') {
+        const table = parseTableWord(type);
+        if (table) {
+            requireTable(table.table, schema, where);
+            return table.list ? { kind: 'collection', table: table.table } : { kind: 'record', table: table.table, nullable: table.nullable };
+        }
+        if (USER_FIELD_WORDS.has(type)) {
+            throw new HostDeclarationError(
+                `${where}: "${type}" cannot be a host input by itself (the special users, like @currentUser, are given by the place). Put it in a field of an object: { by: "${type}" }.`
+            );
+        }
+        return typeWord(type, where);
+    }
+    return declareObject(name, name, type, 1, schema, inputTables, where);
+}
+
+function requireTable(table: string, schema: MinabSchema, where: string): void {
+    if (!schema.tables.some(t => t.name === table)) {
+        throw new HostDeclarationError(`${where}: "#${table}" is not a table of the schema. Use the name of one of its tables.`);
+    }
+}
+
+/** An object: one made-up table `@<path>` (`@steps`, `@steps.managerApproval`), and the record type over it. */
+function declareObject(
+    root: string,
+    path: string,
+    fields: unknown,
+    level: number,
+    schema: MinabSchema,
+    inputTables: Map<string, MinabTableSchema>,
+    where: string
+): MinabType {
+    if (level > MAX_INPUT_LEVELS) {
+        throw new HostDeclarationError(
+            `${where}: objects can sit inside each other up to ${MAX_INPUT_LEVELS} levels. Use "JSON" for data with no fixed shape.`
+        );
+    }
+    if (typeof fields !== 'object' || fields === null || Array.isArray(fields)) {
+        throw new HostDeclarationError(`${where}: a type is a type word or an object of fields.`);
+    }
+    const entries = Object.entries(fields);
+    if (entries.length === 0) throw new HostDeclarationError(`${where}: a record needs at least one field.`);
+    const columns: MinabColumnSchema[] = entries.map(([field, word]) => {
+        const label = path === root ? field : `${path.slice(root.length + 1)}.${field}`;
+        return { name: field, type: declareField(root, `${path}.${field}`, word, level, schema, inputTables, `host input "${root}", field "${label}"`) };
+    });
+    const table = `@${path}`;
+    inputTables.set(table, { name: table, columns });
+    return { kind: 'record', table };
+}
+
+/** The column type of one field of an object. */
+function declareField(
+    root: string,
+    path: string,
+    word: unknown,
+    level: number,
+    schema: MinabSchema,
+    inputTables: Map<string, MinabTableSchema>,
+    where: string
+): ColumnType {
+    if (typeof word !== 'string') {
+        const object = declareObject(root, path, word, level + 1, schema, inputTables, where);
+        return { kind: 'ref', table: (object as { table: string }).table, nullable: false };
+    }
+    const table = parseTableWord(word);
+    if (table) {
+        requireTable(table.table, schema, where);
+        return table.list ? { kind: 'collection', table: table.table } : { kind: 'ref', table: table.table, nullable: table.nullable };
+    }
+    // A field of an object can be a user (the directory record types). A set of users, like a `users` column.
+    if (word === 'USER' || word === 'USER?') return { kind: 'ref', table: USER_TABLE, nullable: word === 'USER?' };
+    if (word === 'USER[]') return { kind: 'collection', table: USER_TABLE };
+    return { kind: 'scalar', type: typeWord(word, where) };
 }
 
 const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
